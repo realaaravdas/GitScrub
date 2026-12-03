@@ -27,6 +27,7 @@ if (Test-Path $wasmExecLib) {
 }
 
 Copy-Item (Join-Path $PSScriptRoot "web\index.html") (Join-Path $distDir "index.html") -Force
+Copy-Item (Join-Path $PSScriptRoot "web\favicon.svg") (Join-Path $distDir "favicon.svg") -Force
 Copy-Item (Join-Path $PSScriptRoot "web\styles.css") (Join-Path $distDir "styles.css") -Force
 Copy-Item (Join-Path $PSScriptRoot "web\_headers") (Join-Path $distDir "_headers") -Force
 

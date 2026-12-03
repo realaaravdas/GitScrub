@@ -9,3 +9,7 @@
 /styles.css
   Content-Type: text/css; charset=utf-8
   Cache-Control: no-cache
+
+/favicon.svg
+  Content-Type: image/svg+xml
+  Cache-Control: public, max-age=3600

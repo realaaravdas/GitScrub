@@ -3,6 +3,8 @@
 package ui
 
 const (
+	iconBrand = `<svg width="13" height="13" viewBox="0 0 64 64" fill="none"><path d="M20 17v30" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/><path d="M20 40c0-9 15-7 15-16" stroke="#fff" stroke-width="5.2" stroke-linecap="round"/><circle cx="20" cy="17" r="5" fill="#fff"/><circle cx="20" cy="47" r="5" fill="#fff"/><circle cx="35" cy="23" r="4.8" fill="#64D2FF"/><path d="M36 33.5c0-1.3 1.4-2.1 2.5-1.4l12 7.4c1 .6 1 2.2 0 2.8l-12 7.4c-1.1.7-2.5-.1-2.5-1.4V33.5Z" fill="#fff"/></svg>`
+
 	iconBranch = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.75"/><circle cx="11.5" cy="5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 6.75c0 2.5-2.5 3-7 3"/></svg>`
 
 	iconMerge = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="11.5" cy="12.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><path d="M4.5 5.1v5.8M4.5 5.5c0 3 7 2 7 5.4"/></svg>`

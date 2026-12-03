@@ -105,7 +105,7 @@ func (a *App) renderLanding() {
 		</div>
 		<div class="landing-card">
 			<div class="brand-badge">
-				<span class="brand-dot">GS</span>
+				<span class="brand-dot">` + iconBrand + `</span>
 				<span>GitScrub · Serverless Go WASM</span>
 			</div>
 			<h1 class="landing-title">Watch any codebase write itself.</h1>

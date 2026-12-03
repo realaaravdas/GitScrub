@@ -19,6 +19,7 @@ else
 fi
 
 cp "$SCRIPT_DIR/web/index.html" "$DIST_DIR/index.html"
+cp "$SCRIPT_DIR/web/favicon.svg" "$DIST_DIR/favicon.svg"
 cp "$SCRIPT_DIR/web/styles.css" "$DIST_DIR/styles.css"
 cp "$SCRIPT_DIR/web/_headers" "$DIST_DIR/_headers"
 

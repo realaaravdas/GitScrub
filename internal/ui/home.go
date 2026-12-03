@@ -19,7 +19,7 @@ func (a *App) renderHome() {
 		<nav class="home-nav">
 			<div class="home-nav-inner">
 				<div class="home-brand">
-					<span class="brand-dot">GS</span>
+					<span class="brand-dot">` + iconBrand + `</span>
 					<span class="home-brand-name">GitScrub</span>
 				</div>
 				<div class="home-nav-links">
@@ -36,7 +36,7 @@ func (a *App) renderHome() {
 		<main class="home-main">
 			<section class="home-hero">
 				<div class="brand-badge">
-					<span class="brand-dot">GS</span>
+					<span class="brand-dot">` + iconBrand + `</span>
 					<span>100%% Go WebAssembly · Serverless</span>
 				</div>
 				<h1 class="home-hero-title">Watch any git history<br />unfold in real time.</h1>

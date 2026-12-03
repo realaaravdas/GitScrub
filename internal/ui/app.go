@@ -598,7 +598,7 @@ func (a *App) renderWorkspaceShell() {
 	<div class="workspace">
 		<header class="topbar">
 			<div class="topbar-left">
-				<button class="brand-dot" data-action="go-landing" title="Switch Repo">GS</button>
+				<button class="brand-dot" data-action="go-landing" title="Switch Repo">` + iconBrand + `</button>
 				<button class="repo-switcher" data-action="go-landing" title="Switch Repository (Cmd/Ctrl+K)">
 					<span>%s</span>
 				</button>

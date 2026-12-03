@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="gs-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A84FF"/>
+      <stop offset="55%" stop-color="#3F6DF6"/>
+      <stop offset="100%" stop-color="#5E5CE6"/>
+    </linearGradient>
+    <linearGradient id="gs-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#gs-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#gs-sheen)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Git branch stem & merge curve -->
+  <path d="M21 19v26" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M21 39c0-8 14-6 14-14" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <circle cx="21" cy="18" r="4.3" fill="#FFFFFF"/>
+  <circle cx="21" cy="46" r="4.3" fill="#FFFFFF"/>
+  <circle cx="35" cy="23" r="4.1" fill="#64D2FF"/>
+
+  <!-- Scrub playhead / replay arrow -->
+  <path d="M36 33.5c0-1.15 1.26-1.85 2.24-1.24l11.2 6.95c.93.58.93 1.93 0 2.51l-11.2 6.95c-.98.61-2.24-.09-2.24-1.24V33.5Z" fill="#FFFFFF"/>
+</svg>
