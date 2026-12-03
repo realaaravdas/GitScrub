@@ -36,7 +36,10 @@ type ghCommitListItem struct {
 }
 
 type ghCommitDetail struct {
-	SHA    string `json:"sha"`
+	SHA     string `json:"sha"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
 	Commit struct {
 		Message string `json:"message"`
 		Author  struct {
@@ -53,6 +56,10 @@ type ghCommitDetail struct {
 		Deletions        int    `json:"deletions"`
 		Patch            string `json:"patch"`
 	} `json:"files"`
+}
+
+type ghBranchResp struct {
+	Name string `json:"name"`
 }
 
 type ghTreeResp struct {
@@ -125,6 +132,22 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		}
 	}
 
+	// Fetch branch list (non-fatal if rate-limited).
+	branches := []string{branch}
+	var ghBranches []ghBranchResp
+	if err := fetchJSON(ctx, client, fmt.Sprintf("%s/branches?per_page=30", apiBase), token, &ghBranches); err == nil && len(ghBranches) > 0 {
+		branches = make([]string, 0, len(ghBranches)+1)
+		seen := make(map[string]bool)
+		branches = append(branches, branch)
+		seen[branch] = true
+		for _, b := range ghBranches {
+			if b.Name != "" && !seen[b.Name] {
+				seen[b.Name] = true
+				branches = append(branches, b.Name)
+			}
+		}
+	}
+
 	// Fetch individual commit patches concurrently (capped at 4 workers).
 	details := make([]ghCommitDetail, len(listItems))
 	var firstErr error
@@ -187,6 +210,14 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		if len(short) > 7 {
 			short = short[:7]
 		}
+		parentSHAs := make([]string, 0, len(d.Parents))
+		for _, p := range d.Parents {
+			if p.SHA != "" {
+				parentSHAs = append(parentSHAs, p.SHA)
+			}
+		}
+		coAuthors, isRebase := ParseCommitTrailers(d.Commit.Message)
+		isMerge := len(parentSHAs) > 1 || strings.HasPrefix(strings.ToLower(strings.TrimSpace(d.Commit.Message)), "merge ")
 		c := Commit{
 			SHA:         d.SHA,
 			ShortSHA:    short,
@@ -194,6 +225,10 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 			Author:      d.Commit.Author.Name,
 			AuthorEmail: d.Commit.Author.Email,
 			Date:        d.Commit.Author.Date,
+			ParentSHAs:  parentSHAs,
+			IsMerge:     isMerge,
+			IsRebase:    isRebase,
+			CoAuthors:   coAuthors,
 		}
 		for _, f := range d.Files {
 			ext, cat := ClassifyFile(f.Filename)
@@ -266,6 +301,7 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		Name:          name,
 		Description:   meta.Description,
 		DefaultBranch: branch,
+		Branches:      branches,
 		Language:      meta.Language,
 		Stars:         meta.Stargazers,
 		IsDemo:        false,

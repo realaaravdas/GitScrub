@@ -40,20 +40,27 @@ const (
 	OpMoveCursor
 	OpInsert
 	OpDelete
+	OpSelectRange
+	OpDeleteBlock
+	OpPasteBlock
 )
 
 // EditOp represents a single atomic step in the real-time replay timeline.
 type EditOp struct {
-	CommitIdx   int
-	File        string
-	Author      string
-	Color       string
-	Kind        EditOpKind
-	Line        int    // 1-based line number in the buffer
-	Col         int    // 0-based rune column on the line
-	Text        string // inserted text for OpInsert, or deleted preview for OpDelete
-	DeleteCount int    // number of lines or runes to delete
-	IsNewLine   bool   // whether OpInsert inserts a brand new line at Line
+	CommitIdx    int
+	File         string
+	Author       string
+	Color        string
+	Kind         EditOpKind
+	Line         int      // 1-based line number (end line for OpSelectRange)
+	Col          int      // 0-based rune column (end col for OpSelectRange)
+	SelStartLine int      // 1-based selection anchor line for OpSelectRange
+	SelStartCol  int      // 0-based selection anchor col for OpSelectRange
+	Text         string   // inserted text for OpInsert, or deleted preview for OpDelete
+	Lines        []string // multi-line block for OpPasteBlock
+	DeleteCount  int      // number of lines to delete for OpDelete / OpDeleteBlock
+	IsNewLine    bool     // whether OpInsert inserts a brand new line at Line
+	ActionLabel  string   // human-friendly label for cursor badge (e.g. "⌘V paste")
 }
 
 // ParseUnifiedDiff parses a git unified diff patch into structured hunks.
@@ -370,77 +377,246 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 			Col:       0,
 		})
 
-		for _, dl := range h.Lines {
+		deletedSet := make(map[string]bool)
+
+		for li := 0; li < len(h.Lines); {
+			dl := h.Lines[li]
 			switch dl.Kind {
 			case LineContext:
 				idx++
+				li++
+
 			case LineDelete:
-				if idx < len(buf) {
-					lineNum := idx + 1
+				runEnd := li + 1
+				for runEnd < len(h.Lines) && h.Lines[runEnd].Kind == LineDelete {
+					runEnd++
+				}
+				runCount := runEnd - li
+				if idx+runCount > len(buf) {
+					runCount = len(buf) - idx
+				}
+				if runCount <= 0 {
+					li = runEnd
+					continue
+				}
+
+				for k := 0; k < runCount; k++ {
+					t := strings.TrimSpace(buf[idx+k])
+					if t != "" {
+						deletedSet[t] = true
+					}
+				}
+
+				if runCount >= 3 {
+					startLine := idx + 1
+					endLine := idx + runCount
+					ops = append(ops, EditOp{
+						CommitIdx: commitIdx,
+						File:      file,
+						Author:    author,
+						Color:     color,
+						Kind:      OpMoveCursor,
+						Line:      startLine,
+						Col:       0,
+					})
+					// Animate dragging selection across the block in up to 5 progressive frames.
+					steps := runCount
+					if steps > 5 {
+						steps = 5
+					}
+					for s := 1; s <= steps; s++ {
+						curEnd := startLine + ((endLine - startLine) * s / steps)
+						endCol := utf8.RuneCountInString(buf[curEnd-1])
+						ops = append(ops, EditOp{
+							CommitIdx:    commitIdx,
+							File:         file,
+							Author:       author,
+							Color:        color,
+							Kind:         OpSelectRange,
+							SelStartLine: startLine,
+							SelStartCol:  0,
+							Line:         curEnd,
+							Col:          endCol,
+							ActionLabel:  fmt.Sprintf("selecting %dL", curEnd-startLine+1),
+						})
+					}
+					lastCol := utf8.RuneCountInString(buf[endLine-1])
 					ops = append(ops,
 						EditOp{
-							CommitIdx: commitIdx,
-							File:      file,
-							Author:    author,
-							Color:     color,
-							Kind:      OpMoveCursor,
-							Line:      lineNum,
-							Col:       utf8.RuneCountInString(dl.Text),
+							CommitIdx:    commitIdx,
+							File:         file,
+							Author:       author,
+							Color:        color,
+							Kind:         OpSelectRange,
+							SelStartLine: startLine,
+							SelStartCol:  0,
+							Line:         endLine,
+							Col:          lastCol,
+							ActionLabel:  fmt.Sprintf("deleting %dL", runCount),
 						},
 						EditOp{
 							CommitIdx:   commitIdx,
 							File:        file,
 							Author:      author,
 							Color:       color,
-							Kind:        OpDelete,
-							Line:        lineNum,
+							Kind:        OpDeleteBlock,
+							Line:        startLine,
 							Col:         0,
-							Text:        dl.Text,
-							DeleteCount: 1,
+							DeleteCount: runCount,
+							ActionLabel: fmt.Sprintf("deleted %dL", runCount),
 						},
 					)
-					buf = append(buf[:idx], buf[idx+1:]...)
-				}
-			case LineAdd:
-				lineNum := idx + 1
-				// Insert empty line first, then type text in smooth bursts
-				runes := []rune(dl.Text)
-				if len(runes) == 0 {
-					ops = append(ops, EditOp{
-						CommitIdx: commitIdx,
-						File:      file,
-						Author:    author,
-						Color:     color,
-						Kind:      OpInsert,
-						Line:      lineNum,
-						Col:       0,
-						Text:      "",
-						IsNewLine: true,
-					})
+					buf = append(buf[:idx], buf[idx+runCount:]...)
 				} else {
-					const chunkSize = 12
-					for c := 0; c < len(runes); c += chunkSize {
-						end := c + chunkSize
-						if end > len(runes) {
-							end = len(runes)
+					for k := 0; k < runCount; k++ {
+						lineNum := idx + 1
+						delText := buf[idx]
+						ops = append(ops,
+							EditOp{
+								CommitIdx: commitIdx,
+								File:      file,
+								Author:    author,
+								Color:     color,
+								Kind:      OpMoveCursor,
+								Line:      lineNum,
+								Col:       utf8.RuneCountInString(delText),
+							},
+							EditOp{
+								CommitIdx:   commitIdx,
+								File:        file,
+								Author:      author,
+								Color:       color,
+								Kind:        OpDelete,
+								Line:        lineNum,
+								Col:         0,
+								Text:        delText,
+								DeleteCount: 1,
+							},
+						)
+						buf = append(buf[:idx], buf[idx+1:]...)
+					}
+				}
+				li = runEnd
+
+			case LineAdd:
+				runEnd := li + 1
+				for runEnd < len(h.Lines) && h.Lines[runEnd].Kind == LineAdd {
+					runEnd++
+				}
+				runCount := runEnd - li
+				if runCount >= 5 {
+					blockLines := make([]string, runCount)
+					similar := 0
+					for k := 0; k < runCount; k++ {
+						txt := h.Lines[li+k].Text
+						blockLines[k] = txt
+						if deletedSet[strings.TrimSpace(txt)] {
+							similar++
 						}
-						ops = append(ops, EditOp{
+					}
+					pasteLabel := "⌘V paste"
+					if similar >= 2 {
+						pasteLabel = "⌘V moved block"
+					}
+					startLine := idx + 1
+					endLine := idx + runCount
+					endCol := utf8.RuneCountInString(blockLines[runCount-1])
+
+					ops = append(ops,
+						EditOp{
+							CommitIdx:   commitIdx,
+							File:        file,
+							Author:      author,
+							Color:       color,
+							Kind:        OpMoveCursor,
+							Line:        startLine,
+							Col:         0,
+							ActionLabel: "pasting",
+						},
+						EditOp{
+							CommitIdx:   commitIdx,
+							File:        file,
+							Author:      author,
+							Color:       color,
+							Kind:        OpPasteBlock,
+							Line:        startLine,
+							Col:         endCol,
+							Lines:       blockLines,
+							ActionLabel: pasteLabel,
+						},
+						EditOp{
+							CommitIdx:    commitIdx,
+							File:         file,
+							Author:       author,
+							Color:        color,
+							Kind:         OpSelectRange,
+							SelStartLine: startLine,
+							SelStartCol:  0,
+							Line:         endLine,
+							Col:          endCol,
+							ActionLabel:  pasteLabel,
+						},
+						EditOp{
 							CommitIdx: commitIdx,
 							File:      file,
 							Author:    author,
 							Color:     color,
-							Kind:      OpInsert,
-							Line:      lineNum,
-							Col:       c,
-							Text:      string(runes[c:end]),
-							IsNewLine: c == 0,
-						})
+							Kind:      OpMoveCursor,
+							Line:      endLine,
+							Col:       endCol,
+						},
+					)
+
+					grown := make([]string, len(buf)+runCount)
+					copy(grown, buf[:idx])
+					copy(grown[idx:], blockLines)
+					copy(grown[idx+runCount:], buf[idx:])
+					buf = grown
+					idx += runCount
+				} else {
+					for k := 0; k < runCount; k++ {
+						txt := h.Lines[li+k].Text
+						lineNum := idx + 1
+						runes := []rune(txt)
+						if len(runes) == 0 {
+							ops = append(ops, EditOp{
+								CommitIdx: commitIdx,
+								File:      file,
+								Author:    author,
+								Color:     color,
+								Kind:      OpInsert,
+								Line:      lineNum,
+								Col:       0,
+								Text:      "",
+								IsNewLine: true,
+							})
+						} else {
+							const chunkSize = 12
+							for c := 0; c < len(runes); c += chunkSize {
+								end := c + chunkSize
+								if end > len(runes) {
+									end = len(runes)
+								}
+								ops = append(ops, EditOp{
+									CommitIdx: commitIdx,
+									File:      file,
+									Author:    author,
+									Color:     color,
+									Kind:      OpInsert,
+									Line:      lineNum,
+									Col:       c,
+									Text:      string(runes[c:end]),
+									IsNewLine: c == 0,
+								})
+							}
+						}
+						buf = append(buf, "")
+						copy(buf[idx+1:], buf[idx:])
+						buf[idx] = txt
+						idx++
 					}
 				}
-				buf = append(buf, "")
-				copy(buf[idx+1:], buf[idx:])
-				buf[idx] = dl.Text
-				idx++
+				li = runEnd
 			}
 		}
 		cursor = idx

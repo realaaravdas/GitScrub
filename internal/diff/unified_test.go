@@ -100,3 +100,54 @@ func TestBuildEditOpsSimulatesBuffer(t *testing.T) {
 		t.Fatalf("expected author Elena, got %q", ops[0].Author)
 	}
 }
+
+func TestBuildEditOpsBlockSelectDeleteAndPaste(t *testing.T) {
+	before := "header\nold1\nold2\nold3\nold4\nfooter\n"
+	patch := `@@ -1,6 +1,8 @@
+ header
+-old1
+-old2
+-old3
+-old4
++new1
++new2
++new3
++new4
++new5
++new6
+ footer
+`
+	ops := BuildEditOps(1, "block.go", "Marcus", "#AF52DE", before, patch)
+	var sawSelect, sawDelBlock, sawPaste bool
+
+	buf := SplitLines(before)
+	for _, op := range ops {
+		switch op.Kind {
+		case OpSelectRange:
+			sawSelect = true
+		case OpDeleteBlock:
+			sawDelBlock = true
+			idx := op.Line - 1
+			buf = append(buf[:idx], buf[idx+op.DeleteCount:]...)
+		case OpPasteBlock:
+			sawPaste = true
+			idx := op.Line - 1
+			grown := make([]string, len(buf)+len(op.Lines))
+			copy(grown, buf[:idx])
+			copy(grown[idx:], op.Lines)
+			copy(grown[idx+len(op.Lines):], buf[idx:])
+			buf = grown
+		}
+	}
+
+	if !sawSelect || !sawDelBlock || !sawPaste {
+		t.Fatalf("expected select=%v delBlock=%v paste=%v to all be true", sawSelect, sawDelBlock, sawPaste)
+	}
+	want, err := ApplyPatch(before, patch)
+	if err != nil {
+		t.Fatalf("ApplyPatch failed: %v", err)
+	}
+	if JoinLines(buf) != want {
+		t.Fatalf("block ops buffer mismatch:\ngot:\n%s\nwant:\n%s", JoinLines(buf), want)
+	}
+}

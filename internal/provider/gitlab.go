@@ -29,6 +29,11 @@ type glCommitResp struct {
 	AuthorName    string    `json:"author_name"`
 	AuthorEmail   string    `json:"author_email"`
 	CommittedDate time.Time `json:"committed_date"`
+	ParentIDs     []string  `json:"parent_ids"`
+}
+
+type glBranchResp struct {
+	Name string `json:"name"`
 }
 
 type glDiffResp struct {
@@ -105,6 +110,21 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		}
 	}
 
+	branches := []string{branch}
+	var glBranches []glBranchResp
+	if err := fetchGitLabJSON(ctx, client, fmt.Sprintf("%s/repository/branches?per_page=30", apiBase), token, &glBranches); err == nil && len(glBranches) > 0 {
+		branches = make([]string, 0, len(glBranches)+1)
+		seen := make(map[string]bool)
+		branches = append(branches, branch)
+		seen[branch] = true
+		for _, b := range glBranches {
+			if b.Name != "" && !seen[b.Name] {
+				seen[b.Name] = true
+				branches = append(branches, b.Name)
+			}
+		}
+	}
+
 	diffsByIdx := make([][]glDiffResp, len(glCommits))
 	var firstErr error
 	var errMu sync.Mutex
@@ -157,6 +177,8 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 	touchedFiles := make(map[string]bool)
 	for i := len(glCommits) - 1; i >= 0; i-- {
 		gc := glCommits[i]
+		coAuthors, isRebase := ParseCommitTrailers(gc.Message)
+		isMerge := len(gc.ParentIDs) > 1 || strings.HasPrefix(strings.ToLower(strings.TrimSpace(gc.Message)), "merge ")
 		c := Commit{
 			SHA:         gc.ID,
 			ShortSHA:    gc.ShortID,
@@ -164,6 +186,10 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 			Author:      gc.AuthorName,
 			AuthorEmail: gc.AuthorEmail,
 			Date:        gc.CommittedDate,
+			ParentSHAs:  gc.ParentIDs,
+			IsMerge:     isMerge,
+			IsRebase:    isRebase,
+			CoAuthors:   coAuthors,
 		}
 		for _, d := range diffsByIdx[i] {
 			status := StatusModified
@@ -234,6 +260,7 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		Name:          name,
 		Description:   meta.Description,
 		DefaultBranch: branch,
+		Branches:      branches,
 		Stars:         meta.StarCount,
 		LatestSHA:     latestSHA,
 		Tree:          BuildTree(allFiles, sizes),

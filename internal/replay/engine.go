@@ -3,6 +3,7 @@ package replay
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,6 +36,15 @@ type LineHighlight struct {
 	Remaining float64 // seconds remaining (0..0.9)
 }
 
+// SelectionRange represents an active drag-selection or pasted block highlight for a cursor.
+type SelectionRange struct {
+	StartLine int
+	StartCol  int
+	EndLine   int
+	EndCol    int
+	Mode      string // "select", "delete", "paste"
+}
+
 // CursorState tracks a simulated live collaborator cursor with smooth spring-like visual coordinates.
 type CursorState struct {
 	Author     string
@@ -44,29 +54,33 @@ type CursorState struct {
 	TargetCol  int
 	VisualLine float64
 	VisualCol  float64
-	Action     string // "moving", "typing", "deleting", "opening"
+	Action     string // "moving", "typing", "deleting", "opening", "selecting 4L", "⌘V paste", etc.
+	Selection  *SelectionRange
 	LastActive float64
 }
 
 // TimelineEntry represents one file edit bar in the DevTools-style waterfall and detail table.
 type TimelineEntry struct {
-	ID        int
-	CommitIdx int
-	ShortSHA  string
-	Message   string
-	Author    string
-	Color     string
-	Date      time.Time
-	File      string
-	Status    provider.FileStatus
-	Category  provider.FileCategory
-	Additions int
-	Deletions int
-	SizeBytes int
-	StartFrac float64
-	EndFrac   float64
-	OpStart   int
-	OpEnd     int
+	ID         int
+	CommitIdx  int
+	ShortSHA   string
+	Message    string
+	Author     string
+	Color      string
+	Date       time.Time
+	File       string
+	Status     provider.FileStatus
+	Category   provider.FileCategory
+	Additions  int
+	Deletions  int
+	SizeBytes  int
+	IsMerge    bool
+	IsRebase   bool
+	Concurrent bool
+	StartFrac  float64
+	EndFrac    float64
+	OpStart    int
+	OpEnd      int
 }
 
 // TimedOp pairs an EditOp with its normalized timeline position.
@@ -122,16 +136,25 @@ func NewEngine(repo *provider.Repository) *Engine {
 		appliedOpIdx:   -1,
 	}
 
-	// Assign consistent Apple accent colors to authors.
+	// Assign consistent Apple accent colors to authors and co-authors.
 	colorIdx := 0
-	for _, c := range repo.Commits {
-		name := strings.TrimSpace(c.Author)
+	assignColor := func(raw string) string {
+		name := strings.TrimSpace(raw)
 		if name == "" {
 			name = "Contributor"
 		}
-		if _, ok := e.AuthorColors[name]; !ok {
-			e.AuthorColors[name] = AuthorPalette[colorIdx%len(AuthorPalette)]
-			colorIdx++
+		if col, ok := e.AuthorColors[name]; ok {
+			return col
+		}
+		col := AuthorPalette[colorIdx%len(AuthorPalette)]
+		e.AuthorColors[name] = col
+		colorIdx++
+		return col
+	}
+	for _, c := range repo.Commits {
+		assignColor(c.Author)
+		for _, ca := range c.CoAuthors {
+			assignColor(ca)
 		}
 	}
 
@@ -142,27 +165,37 @@ func NewEngine(repo *provider.Repository) *Engine {
 	}
 
 	type rawEntry struct {
-		entry  TimelineEntry
-		ops    []diff.EditOp
-		weight float64
+		entry    TimelineEntry
+		ops      []diff.EditOp
+		weight   float64
+		startW   float64
+		endW     float64
+		commitDt time.Time
 	}
 	var rawEntries []rawEntry
-	totalWeight := 0.0
 
 	e.CommitSnapshots = make([]map[string]string, len(repo.Commits))
 
 	for cIdx, c := range repo.Commits {
-		author := strings.TrimSpace(c.Author)
-		if author == "" {
-			author = "Contributor"
+		primaryAuthor := strings.TrimSpace(c.Author)
+		if primaryAuthor == "" {
+			primaryAuthor = "Contributor"
 		}
-		color := e.AuthorColors[author]
 
-		for _, fc := range c.Files {
+		for fIdx, fc := range c.Files {
+			entryAuthor := primaryAuthor
+			if (c.IsMerge || c.IsRebase) && len(c.CoAuthors) > 0 && fIdx > 0 {
+				entryAuthor = strings.TrimSpace(c.CoAuthors[(fIdx-1)%len(c.CoAuthors)])
+				if entryAuthor == "" {
+					entryAuthor = primaryAuthor
+				}
+			}
+			color := assignColor(entryAuthor)
+
 			before := working[fc.Path]
 			var ops []diff.EditOp
 			if fc.Patch != "" {
-				ops = diff.BuildEditOps(cIdx, fc.Path, author, color, before, fc.Patch)
+				ops = diff.BuildEditOps(cIdx, fc.Path, entryAuthor, color, before, fc.Patch)
 				if after, err := diff.ApplyPatch(before, fc.Patch); err == nil {
 					if fc.Status == provider.StatusDeleted {
 						delete(working, fc.Path)
@@ -171,11 +204,10 @@ func NewEngine(repo *provider.Repository) *Engine {
 					}
 				}
 			} else {
-				// Fallback op when a commit had no text patch (e.g. empty file or binary).
 				ops = []diff.EditOp{{
 					CommitIdx: cIdx,
 					File:      fc.Path,
-					Author:    author,
+					Author:    entryAuthor,
 					Color:     color,
 					Kind:      diff.OpSwitchFile,
 					Line:      1,
@@ -187,7 +219,6 @@ func NewEngine(repo *provider.Repository) *Engine {
 			if weight < 3 {
 				weight = 3
 			}
-			totalWeight += weight
 
 			sizeBytes := len(working[fc.Path])
 			if sizeBytes == 0 {
@@ -200,7 +231,7 @@ func NewEngine(repo *provider.Repository) *Engine {
 					CommitIdx: cIdx,
 					ShortSHA:  c.ShortSHA,
 					Message:   provider.FirstLine(c.Message),
-					Author:    author,
+					Author:    entryAuthor,
 					Color:     color,
 					Date:      c.Date,
 					File:      fc.Path,
@@ -209,9 +240,12 @@ func NewEngine(repo *provider.Repository) *Engine {
 					Additions: fc.Additions,
 					Deletions: fc.Deletions,
 					SizeBytes: sizeBytes,
+					IsMerge:   c.IsMerge,
+					IsRebase:  c.IsRebase,
 				},
-				ops:    ops,
-				weight: weight,
+				ops:      ops,
+				weight:   weight,
+				commitDt: c.Date,
 			})
 		}
 
@@ -222,20 +256,55 @@ func NewEngine(repo *provider.Repository) *Engine {
 		e.CommitSnapshots[cIdx] = snap
 	}
 
-	if totalWeight == 0 {
-		totalWeight = 1
+	// Schedule entries on weighted timeline, overlapping concurrent multi-author edits on distinct files.
+	cursorWeight := 0.0
+	maxEndW := 0.0
+	for i := range rawEntries {
+		re := &rawEntries[i]
+		startW := cursorWeight
+		if i > 0 {
+			prev := &rawEntries[i-1]
+			diffAuthor := re.entry.Author != prev.entry.Author
+			diffFile := re.entry.File != prev.entry.File
+			closeInTime := !re.commitDt.IsZero() && !prev.commitDt.IsZero() && math.Abs(re.commitDt.Sub(prev.commitDt).Hours()) <= 6.0
+			sameMergeOrRebase := re.entry.CommitIdx == prev.entry.CommitIdx && (re.entry.IsMerge || re.entry.IsRebase)
+
+			if diffAuthor && diffFile && (closeInTime || sameMergeOrRebase) {
+				// Ensure no currently overlapping entry touches the same file.
+				overlapStart := prev.startW + (prev.endW-prev.startW)*0.42
+				safe := true
+				for j := i - 1; j >= 0; j-- {
+					if rawEntries[j].endW <= overlapStart {
+						break
+					}
+					if rawEntries[j].entry.File == re.entry.File {
+						safe = false
+						break
+					}
+				}
+				if safe {
+					startW = overlapStart
+					prev.entry.Concurrent = true
+					re.entry.Concurrent = true
+				}
+			}
+		}
+		re.startW = startW
+		re.endW = startW + re.weight
+		if re.endW > maxEndW {
+			maxEndW = re.endW
+		}
+		cursorWeight = maxEndW
 	}
 
-	// Assign normalized [0..1] timestamps to every entry and EditOp.
-	cursorWeight := 0.0
-	commitRangeMap := make(map[int]*CommitRange)
+	if maxEndW == 0 {
+		maxEndW = 1
+	}
 
+	// Populate normalized [0..1] timestamps on entries and build interleaved TimedOps.
 	for _, re := range rawEntries {
-		startFrac := cursorWeight / totalWeight
-		endFrac := (cursorWeight + re.weight) / totalWeight
-		cursorWeight += re.weight
-
-		opStart := len(e.Ops)
+		startFrac := re.startW / maxEndW
+		endFrac := re.endW / maxEndW
 		nOps := len(re.ops)
 		for i, op := range re.ops {
 			frac := startFrac
@@ -244,35 +313,54 @@ func NewEngine(repo *provider.Repository) *Engine {
 			}
 			e.Ops = append(e.Ops, TimedOp{Op: op, TimeFrac: frac})
 		}
-		opEnd := len(e.Ops) - 1
 
 		entry := re.entry
 		entry.StartFrac = startFrac
 		entry.EndFrac = endFrac
-		entry.OpStart = opStart
-		entry.OpEnd = opEnd
 		e.Entries = append(e.Entries, entry)
+	}
 
-		cr, ok := commitRangeMap[entry.CommitIdx]
+	// Stably sort Ops chronologically by TimeFrac (preserving exact per-file order).
+	sort.SliceStable(e.Ops, func(i, j int) bool {
+		return e.Ops[i].TimeFrac < e.Ops[j].TimeFrac
+	})
+
+	// Compute OpStart/OpEnd bounds for entries and commits after sorting.
+	commitRangeMap := make(map[int]*CommitRange)
+	for opIdx, top := range e.Ops {
+		cIdx := top.Op.CommitIdx
+		cr, ok := commitRangeMap[cIdx]
 		if !ok {
 			cr = &CommitRange{
-				CommitIdx: entry.CommitIdx,
-				StartFrac: startFrac,
-				EndFrac:   endFrac,
-				OpStart:   opStart,
-				OpEnd:     opEnd,
+				CommitIdx: cIdx,
+				StartFrac: top.TimeFrac,
+				EndFrac:   top.TimeFrac,
+				OpStart:   opIdx,
+				OpEnd:     opIdx,
 			}
-			commitRangeMap[entry.CommitIdx] = cr
+			commitRangeMap[cIdx] = cr
 		} else {
-			if endFrac > cr.EndFrac {
-				cr.EndFrac = endFrac
+			if top.TimeFrac < cr.StartFrac {
+				cr.StartFrac = top.TimeFrac
 			}
-			if opEnd > cr.OpEnd {
-				cr.OpEnd = opEnd
+			if top.TimeFrac > cr.EndFrac {
+				cr.EndFrac = top.TimeFrac
+			}
+			if opIdx < cr.OpStart {
+				cr.OpStart = opIdx
+			}
+			if opIdx > cr.OpEnd {
+				cr.OpEnd = opIdx
 			}
 		}
 	}
-
+	for i := range e.Entries {
+		ent := &e.Entries[i]
+		if cr, ok := commitRangeMap[ent.CommitIdx]; ok {
+			ent.OpStart = cr.OpStart
+			ent.OpEnd = cr.OpEnd
+		}
+	}
 	for cIdx := range repo.Commits {
 		if cr, ok := commitRangeMap[cIdx]; ok {
 			e.CommitRanges = append(e.CommitRanges, *cr)
@@ -329,14 +417,19 @@ func (e *Engine) SeekToProgress(progress float64) {
 		}
 	}
 
-	// If seeking backwards, reset to the closest preceding commit snapshot for O(1) scrubbing!
+	// If seeking backwards, reset to the closest preceding commit snapshot where all earlier commits have finished.
 	if targetIdx < e.appliedOpIdx {
 		e.resetBuffers()
-		// Find latest commit range whose EndFrac <= progress
 		bestCommit := -1
+		prefixMaxOpEnd := -1
 		for _, cr := range e.CommitRanges {
-			if cr.EndFrac <= progress && cr.OpEnd <= targetIdx {
+			if cr.OpEnd > prefixMaxOpEnd {
+				prefixMaxOpEnd = cr.OpEnd
+			}
+			if cr.EndFrac <= progress && prefixMaxOpEnd <= targetIdx {
 				bestCommit = cr.CommitIdx
+			} else {
+				break
 			}
 		}
 		if bestCommit >= 0 && bestCommit < len(e.CommitSnapshots) {
@@ -345,13 +438,25 @@ func (e *Engine) SeekToProgress(progress float64) {
 			for p, content := range snap {
 				e.Files[p] = diff.SplitLines(content)
 			}
+			e.appliedOpIdx = prefixMaxOpEnd
+			// Find exact opEnd for bestCommit
 			for _, cr := range e.CommitRanges {
 				if cr.CommitIdx == bestCommit {
-					e.appliedOpIdx = cr.OpEnd
 					e.CurrentCommit = bestCommit
 					break
 				}
 			}
+			// Recompute exact prefixMaxOpEnd up to bestCommit
+			exactOp := -1
+			for _, cr := range e.CommitRanges {
+				if cr.CommitIdx > bestCommit {
+					break
+				}
+				if cr.OpEnd > exactOp {
+					exactOp = cr.OpEnd
+				}
+			}
+			e.appliedOpIdx = exactOp
 		}
 	}
 
@@ -504,16 +609,44 @@ func (e *Engine) applyOp(op diff.EditOp, highlight bool) {
 	switch op.Kind {
 	case diff.OpSwitchFile:
 		cur.Action = "opening"
+		cur.Selection = nil
 		cur.TargetLine = op.Line
 		cur.TargetCol = op.Col
 
 	case diff.OpMoveCursor:
-		cur.Action = "moving"
+		if op.ActionLabel != "" {
+			cur.Action = op.ActionLabel
+		} else {
+			cur.Action = "moving"
+		}
+		cur.Selection = nil
+		cur.TargetLine = op.Line
+		cur.TargetCol = op.Col
+
+	case diff.OpSelectRange:
+		cur.Action = op.ActionLabel
+		if cur.Action == "" {
+			cur.Action = "selecting"
+		}
+		mode := "select"
+		if strings.Contains(cur.Action, "delet") || strings.Contains(cur.Action, "cut") {
+			mode = "delete"
+		} else if strings.Contains(cur.Action, "paste") || strings.Contains(cur.Action, "moved") {
+			mode = "paste"
+		}
+		cur.Selection = &SelectionRange{
+			StartLine: op.SelStartLine,
+			StartCol:  op.SelStartCol,
+			EndLine:   op.Line,
+			EndCol:    op.Col,
+			Mode:      mode,
+		}
 		cur.TargetLine = op.Line
 		cur.TargetCol = op.Col
 
 	case diff.OpDelete:
 		cur.Action = "deleting"
+		cur.Selection = nil
 		idx := op.Line - 1
 		if idx >= 0 && idx < len(lines) {
 			lines = append(lines[:idx], lines[idx+1:]...)
@@ -525,8 +658,59 @@ func (e *Engine) applyOp(op diff.EditOp, highlight bool) {
 		cur.TargetLine = maxInt(1, op.Line)
 		cur.TargetCol = 0
 
+	case diff.OpDeleteBlock:
+		cur.Action = op.ActionLabel
+		if cur.Action == "" {
+			cur.Action = "deleting block"
+		}
+		cur.Selection = nil
+		idx := op.Line - 1
+		if idx >= 0 && idx < len(lines) && op.DeleteCount > 0 {
+			end := idx + op.DeleteCount
+			if end > len(lines) {
+				end = len(lines)
+			}
+			lines = append(lines[:idx], lines[end:]...)
+			e.Files[op.File] = lines
+			if highlight {
+				e.setLineHighlight(op.File, op.Line, HighlightDelete)
+			}
+		}
+		cur.TargetLine = maxInt(1, op.Line)
+		cur.TargetCol = 0
+
+	case diff.OpPasteBlock:
+		cur.Action = op.ActionLabel
+		if cur.Action == "" {
+			cur.Action = "⌘V paste"
+		}
+		cur.Selection = nil
+		idx := op.Line - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx > len(lines) {
+			idx = len(lines)
+		}
+		if len(op.Lines) > 0 {
+			grown := make([]string, len(lines)+len(op.Lines))
+			copy(grown, lines[:idx])
+			copy(grown[idx:], op.Lines)
+			copy(grown[idx+len(op.Lines):], lines[idx:])
+			lines = grown
+			e.Files[op.File] = lines
+			if highlight {
+				for k := 0; k < len(op.Lines); k++ {
+					e.setLineHighlight(op.File, idx+1+k, HighlightInsert)
+				}
+			}
+		}
+		cur.TargetLine = idx + len(op.Lines)
+		cur.TargetCol = op.Col
+
 	case diff.OpInsert:
 		cur.Action = "typing"
+		cur.Selection = nil
 		idx := op.Line - 1
 		if idx < 0 {
 			idx = 0
@@ -583,6 +767,23 @@ func (e *Engine) ActiveCursorsForFile(file string) []*CursorState {
 			out = append(out, c)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].LastActive < out[j].LastActive
+	})
+	return out
+}
+
+// AllActiveCursors returns all recently active cursors across all files, ordered by most recent.
+func (e *Engine) AllActiveCursors() []*CursorState {
+	var out []*CursorState
+	for _, c := range e.Cursors {
+		if c.LastActive < 5.0 {
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].LastActive < out[j].LastActive
+	})
 	return out
 }
 

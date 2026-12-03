@@ -50,6 +50,10 @@ type Commit struct {
 	Author      string
 	AuthorEmail string
 	Date        time.Time
+	ParentSHAs  []string
+	IsMerge     bool
+	IsRebase    bool
+	CoAuthors   []string
 	Files       []FileChange
 }
 
@@ -68,6 +72,7 @@ type Repository struct {
 	Name          string
 	Description   string
 	DefaultBranch string
+	Branches      []string
 	Language      string
 	Stars         int
 	IsDemo        bool
@@ -185,4 +190,27 @@ func FirstLine(msg string) string {
 		return strings.TrimSpace(msg[:idx])
 	}
 	return msg
+}
+
+// ParseCommitTrailers extracts Co-authored-by names and detects rebase/cherry-pick hints from a commit message.
+func ParseCommitTrailers(msg string) (coAuthors []string, isRebase bool) {
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "rebase") || strings.Contains(lower, "cherry-pick") {
+		isRebase = true
+	}
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(msg, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(trim), "co-authored-by:") {
+			rest := strings.TrimSpace(trim[len("co-authored-by:"):])
+			if lt := strings.IndexByte(rest, '<'); lt > 0 {
+				rest = strings.TrimSpace(rest[:lt])
+			}
+			if rest != "" && !seen[rest] {
+				seen[rest] = true
+				coAuthors = append(coAuthors, rest)
+			}
+		}
+	}
+	return coAuthors, isRebase
 }
