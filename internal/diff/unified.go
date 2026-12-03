@@ -344,20 +344,16 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 	}
 
 	buf := SplitLines(before)
-	lineShift := 0 // cumulative shift from earlier hunks in the same patch
+	cursor := 0
 
 	for _, h := range hunks {
-		startLine := h.OldStart
-		if startLine == 0 {
-			startLine = 1
-		}
-		// 0-based index in the live mutable buffer
-		idx := (startLine - 1) + lineShift
+		expectedIdx := h.OldStart - 1
 		if h.OldStart == 0 {
-			idx = 0
+			expectedIdx = 0
 		}
-		if idx < 0 {
-			idx = 0
+		idx := locateHunk(buf, expectedIdx, cursor, h, false)
+		if idx < cursor {
+			idx = cursor
 		}
 		if idx > len(buf) {
 			idx = len(buf)
@@ -404,7 +400,6 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 						},
 					)
 					buf = append(buf[:idx], buf[idx+1:]...)
-					lineShift--
 				}
 			case LineAdd:
 				lineNum := idx + 1
@@ -446,9 +441,9 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 				copy(buf[idx+1:], buf[idx:])
 				buf[idx] = dl.Text
 				idx++
-				lineShift++
 			}
 		}
+		cursor = idx
 	}
 
 	return ops
