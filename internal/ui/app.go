@@ -26,11 +26,13 @@ const (
 type App struct {
 	view                viewKind
 	urlInput            string
+	preferredBranch     string
 	token               string
 	maxCommits          int
 	showLandingAdvanced bool
 	showSettingsModal   bool
 	loading             bool
+	branchLoading       bool
 	progress            provider.LoadProgress
 	loadError           string
 
@@ -100,6 +102,15 @@ func (a *App) attachGlobalDelegation() {
 		if fileEl := closestWithAttr(target, "data-tree-file"); fileEl.Truthy() {
 			p := fileEl.Call("getAttribute", "data-tree-file").String()
 			a.openFile(p)
+			return
+		}
+
+		// Handle active collaborator chip click (jump to their file)
+		if jumpEl := closestWithAttr(target, "data-jump-file"); jumpEl.Truthy() && a.engine != nil {
+			p := jumpEl.Call("getAttribute", "data-jump-file").String()
+			a.engine.ActiveFile = p
+			a.expandParentDirs(p)
+			a.refreshWorkspaceUI()
 			return
 		}
 
@@ -286,6 +297,9 @@ func (a *App) startRepoLoad(rawURL string) {
 		a.renderLanding()
 		return
 	}
+	if ref.Branch == "" && strings.TrimSpace(a.preferredBranch) != "" {
+		ref.Branch = strings.TrimSpace(a.preferredBranch)
+	}
 
 	a.urlInput = rawURL
 	a.loading = true
@@ -361,21 +375,37 @@ func (a *App) renderWorkspaceShell() {
 		fileCountLabel = "1 file"
 	}
 
+	branches := repo.Branches
+	if len(branches) == 0 && repo.DefaultBranch != "" {
+		branches = []string{repo.DefaultBranch}
+	}
+	var branchOpts strings.Builder
+	for _, b := range branches {
+		sel := ""
+		if b == repo.DefaultBranch {
+			sel = " selected"
+		}
+		fmt.Fprintf(&branchOpts, `<option value="%s"%s>%s</option>`, html.EscapeString(b), sel, html.EscapeString(b))
+	}
+
 	markup := fmt.Sprintf(`
 	<div class="workspace">
 		<header class="topbar">
 			<div class="topbar-left">
-				<button class="brand-dot" data-action="go-landing" title="Back to Home">GS</button>
+				<button class="brand-dot" data-action="go-landing" title="Switch Repo">GS</button>
 				<button class="repo-switcher" data-action="go-landing" title="Switch Repository (Cmd/Ctrl+K)">
 					<span>%s</span>
 				</button>
-				<span class="branch-badge">%s</span>
+				<label class="branch-wrap" title="Switch Branch">
+					<span class="branch-ico">%s</span>
+					<select id="branch-select" class="branch-select">%s</select>
+				</label>
 			</div>
 			<div class="topbar-center">
 				<div class="transport-group">
-					<button class="icon-btn" data-action="prev-commit" title="Previous Commit (←)">◀</button>
-					<button id="play-btn" class="play-btn" data-action="toggle-play">Pause</button>
-					<button class="icon-btn" data-action="next-commit" title="Next Commit (→)">▶</button>
+					<button class="icon-btn" data-action="prev-commit" title="Previous Commit (←)">%s</button>
+					<button id="play-btn" class="play-btn" data-action="toggle-play">%s Pause</button>
+					<button class="icon-btn" data-action="next-commit" title="Next Commit (→)">%s</button>
 				</div>
 				<select id="speed-select" class="speed-select" title="Replay Speed">
 					<option value="0.5">0.5×</option>
@@ -392,8 +422,8 @@ func (a *App) renderWorkspaceShell() {
 					<span id="commit-sha" class="mono" style="font-weight:600;"></span>
 					<span id="commit-msg" class="commit-pill-msg"></span>
 				</div>
-				<button class="btn-pill" data-action="open-settings">Settings</button>
-				<button id="theme-btn" class="btn-pill" data-action="toggle-theme"></button>
+				<button class="btn-pill" data-action="open-settings" title="Settings">%s</button>
+				<button id="theme-btn" class="btn-pill" data-action="toggle-theme" title="Toggle Theme"></button>
 			</div>
 		</header>
 
@@ -462,7 +492,12 @@ func (a *App) renderWorkspaceShell() {
 	</div>
 	<div id="modal-root"></div>`,
 		html.EscapeString(repo.Name),
-		html.EscapeString(repo.DefaultBranch),
+		iconBranch,
+		branchOpts.String(),
+		iconPrev,
+		iconPause,
+		iconNext,
+		iconSettings,
 		fileCountLabel,
 		a.drawerHeight,
 	)
@@ -473,6 +508,12 @@ func (a *App) renderWorkspaceShell() {
 }
 
 func (a *App) bindWorkspaceEvents() {
+	if brSel := byID("branch-select"); brSel.Truthy() {
+		addEvent(brSel, "change", func(ev js.Value) {
+			nextBranch := brSel.Get("value").String()
+			a.switchBranch(nextBranch)
+		})
+	}
 	if speedSel := byID("speed-select"); speedSel.Truthy() {
 		addEvent(speedSel, "change", func(ev js.Value) {
 			if a.engine == nil {
@@ -519,6 +560,7 @@ func (a *App) renderTimelineToolbarPills() {
 		{"added", "Added"},
 		{"modified", "Modified"},
 		{"deleted", "Deleted"},
+		{"merges", "Merges & Parallel"},
 	}
 	var b strings.Builder
 	for _, o := range opts {
@@ -545,14 +587,14 @@ func (a *App) updateTopbarState() {
 	}
 	if playBtn := byID("play-btn"); playBtn.Truthy() {
 		if a.engine.Playing {
-			setText(playBtn, "Pause")
+			setHTML(playBtn, iconPause+` <span>Pause</span>`)
 			playBtn.Get("classList").Call("add", "playing")
 		} else {
+			label := "Play"
 			if a.engine.Progress >= 0.999 {
-				setText(playBtn, "Replay")
-			} else {
-				setText(playBtn, "Play")
+				label = "Replay"
 			}
+			setHTML(playBtn, iconPlay+` <span>`+label+`</span>`)
 			playBtn.Get("classList").Call("remove", "playing")
 		}
 	}
@@ -565,10 +607,20 @@ func (a *App) updateTopbarState() {
 	}
 	if themeBtn := byID("theme-btn"); themeBtn.Truthy() {
 		if getTheme() == "dark" {
-			setText(themeBtn, "Light")
+			setHTML(themeBtn, iconSun+` <span>Light</span>`)
 		} else {
-			setText(themeBtn, "Dark")
+			setHTML(themeBtn, iconMoon+` <span>Dark</span>`)
 		}
+	}
+
+	if a.branchLoading {
+		if sha := byID("commit-sha"); sha.Truthy() {
+			setText(sha, "Switching…")
+		}
+		if msg := byID("commit-msg"); msg.Truthy() {
+			setText(msg, "Loading branch commits")
+		}
+		return
 	}
 
 	if len(a.engine.Repo.Commits) > 0 {
@@ -592,6 +644,49 @@ func (a *App) updateTopbarState() {
 			setText(msg, provider.FirstLine(c.Message))
 		}
 	}
+}
+
+func (a *App) switchBranch(branch string) {
+	if a.engine == nil || a.branchLoading || branch == "" || branch == a.engine.Repo.DefaultBranch {
+		return
+	}
+	if a.engine.Repo.IsDemo {
+		repo, err := provider.LoadDemoBranch(branch)
+		if err == nil {
+			a.enterWorkspace(repo)
+		}
+		return
+	}
+
+	ref := a.engine.Repo.Ref
+	ref.Branch = branch
+	existingBranches := a.engine.Repo.Branches
+	a.branchLoading = true
+	a.engine.Playing = false
+	a.updateTopbarState()
+
+	token := a.token
+	depth := a.maxCommits
+	go func() {
+		ctx := context.Background()
+		var repo *provider.Repository
+		var err error
+		if ref.Provider == giturl.ProviderGitLab {
+			repo, err = provider.FetchGitLabRepo(ctx, ref, depth, token, nil)
+		} else {
+			repo, err = provider.FetchGitHubRepo(ctx, ref, depth, token, nil)
+		}
+		a.branchLoading = false
+		if err != nil {
+			a.loadError = err.Error()
+			a.updateTopbarState()
+			return
+		}
+		if len(repo.Branches) <= 1 && len(existingBranches) > 1 {
+			repo.Branches = existingBranches
+		}
+		a.enterWorkspace(repo)
+	}()
 }
 
 func (a *App) togglePlay() {

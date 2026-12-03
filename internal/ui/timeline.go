@@ -110,23 +110,51 @@ func (a *App) renderWaterfallCanvas() {
 	ctx.Call("stroke")
 
 	// Draw stacked horizontal waterfall bars (DevTools Network overview style!)
+	// Greedy lane packing places concurrent overlapping edits on distinct parallel lanes.
 	const laneCount = 7
 	lanesTop := rulerH + 7
 	lanesH := h - lanesTop - 6
 	laneStep := lanesH / float64(laneCount)
 	barH := math.Max(3.5, math.Min(6.5, laneStep-2.5))
 
-	for idx, ent := range a.engine.Entries {
+	var laneEnds [laneCount]float64
+	mergeMarkers := make(map[int]float64)
+
+	for _, ent := range a.engine.Entries {
 		x1 := padX + ent.StartFrac*innerW
 		x2 := padX + ent.EndFrac*innerW
 		bw := math.Max(4.0, x2-x1)
 
-		lane := idx % laneCount
+		lane := 0
+		found := false
+		for l := 0; l < laneCount; l++ {
+			if ent.StartFrac >= laneEnds[l]-0.0005 {
+				lane = l
+				found = true
+				break
+			}
+		}
+		if !found {
+			bestEnd := laneEnds[0]
+			for l := 1; l < laneCount; l++ {
+				if laneEnds[l] < bestEnd {
+					bestEnd = laneEnds[l]
+					lane = l
+				}
+			}
+		}
+		laneEnds[lane] = ent.EndFrac
 		y := lanesTop + float64(lane)*laneStep
 
 		color := waterfallBarColor(ent)
 		ctx.Set("fillStyle", color)
 		ctx.Call("fillRect", x1, y, bw, barH)
+
+		if ent.IsMerge || ent.IsRebase {
+			if _, exists := mergeMarkers[ent.CommitIdx]; !exists {
+				mergeMarkers[ent.CommitIdx] = x1
+			}
+		}
 
 		// Highlight selected entry subtly
 		if ent.ID == a.engine.SelectedEntry {
@@ -134,6 +162,18 @@ func (a *App) renderWaterfallCanvas() {
 			ctx.Set("lineWidth", 1)
 			ctx.Call("strokeRect", x1-0.5, y-0.5, bw+1, barH+1)
 		}
+	}
+
+	// Draw purple diamond milestone markers on the ruler for Merge / Rebase commits.
+	for _, mx := range mergeMarkers {
+		ctx.Set("fillStyle", "#af52de")
+		ctx.Call("beginPath")
+		ctx.Call("moveTo", mx, rulerH-5)
+		ctx.Call("lineTo", mx+4, rulerH-1)
+		ctx.Call("lineTo", mx, rulerH+3)
+		ctx.Call("lineTo", mx-4, rulerH-1)
+		ctx.Call("closePath")
+		ctx.Call("fill")
 	}
 
 	// Dim regions outside selected zoom window [zoomStart, zoomEnd]
@@ -246,8 +286,12 @@ func (a *App) renderTimelineTable() {
 		if ent.EndFrac < a.zoomStart-0.0001 || ent.StartFrac > a.zoomEnd+0.0001 {
 			continue
 		}
-		// Filter by status pill
-		if a.timelineStatusFilter != "all" && string(ent.Status) != a.timelineStatusFilter {
+		// Filter by status / merge pill
+		if a.timelineStatusFilter == "merges" {
+			if !ent.IsMerge && !ent.IsRebase && !ent.Concurrent {
+				continue
+			}
+		} else if a.timelineStatusFilter != "all" && string(ent.Status) != a.timelineStatusFilter {
 			continue
 		}
 		// Filter by search text
@@ -285,10 +329,18 @@ func (a *App) renderTimelineTable() {
 		statusCls := "status-" + string(ent.Status)
 		barCol := waterfallBarColor(ent)
 		deltaStr := fmt.Sprintf("+%d / -%d", ent.Additions, ent.Deletions)
+		tagHTML := ""
+		if ent.IsMerge {
+			tagHTML = `<span class="meta-tag tag-merge">merge</span>`
+		} else if ent.IsRebase {
+			tagHTML = `<span class="meta-tag tag-rebase">rebase</span>`
+		} else if ent.Concurrent {
+			tagHTML = `<span class="meta-tag tag-concurrent">parallel</span>`
+		}
 
 		fmt.Fprintf(&b,
 			`<tr%s data-entry-id="%d" title="%s — %s">`+
-				`<td><span class="mono" style="font-weight:600;">%s</span> <span style="color:var(--text-muted);font-size:10.5px;">%s</span></td>`+
+				`<td><span class="mono" style="font-weight:600;">%s</span> %s <span style="color:var(--text-muted);font-size:10.5px;">%s</span></td>`+
 				`<td><span class="status-badge %s">%s</span></td>`+
 				`<td style="color:var(--text-secondary);">%s</td>`+
 				`<td><span style="display:inline-flex;align-items:center;gap:5px;"><span class="author-dot" style="background:%s;"></span>%s</span></td>`+
@@ -300,6 +352,7 @@ func (a *App) renderTimelineTable() {
 			html.EscapeString(ent.ShortSHA),
 			html.EscapeString(ent.Message),
 			html.EscapeString(baseName),
+			tagHTML,
 			html.EscapeString(ent.File),
 			statusCls,
 			html.EscapeString(string(ent.Status)),

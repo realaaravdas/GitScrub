@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"html"
+	"path/filepath"
 	"strings"
 
 	"github.com/realaaravdas/GitScrub/internal/highlight"
@@ -40,16 +41,33 @@ func (a *App) renderEditor() {
 		}
 	}
 
-	// Active editors pills
+	// Active editors pills (shows concurrent multi-author editing across files!)
 	activeEd := byID("active-editors")
 	if activeEd.Truthy() {
-		cursors := a.engine.ActiveCursorsForFile(a.engine.ActiveFile)
+		allCursors := a.engine.AllActiveCursors()
 		var sb strings.Builder
-		for _, c := range cursors {
+		if len(allCursors) >= 2 {
+			badgeText := fmt.Sprintf("%d editing", len(allCursors))
+			if a.engine.CurrentCommit >= 0 && a.engine.CurrentCommit < len(a.engine.Repo.Commits) {
+				cc := a.engine.Repo.Commits[a.engine.CurrentCommit]
+				if cc.IsMerge {
+					badgeText = "Merge · 2+ editing"
+				} else if cc.IsRebase {
+					badgeText = "Rebase · 2+ editing"
+				}
+			}
+			fmt.Fprintf(&sb, `<span class="concurrent-badge">%s %s</span>`, iconMerge, html.EscapeString(badgeText))
+		}
+		for _, c := range allCursors {
+			base := filepath.Base(c.File)
 			fmt.Fprintf(&sb,
-				`<span class="editor-author-chip" style="background:%s;">%s · L%d</span>`,
+				`<button class="editor-author-chip" data-jump-file="%s" style="background:%s;" title="Jump to %s (%s)">%s · %s:%d</button>`,
+				html.EscapeString(c.File),
 				html.EscapeString(c.Color),
+				html.EscapeString(c.Author),
+				html.EscapeString(c.File),
 				html.EscapeString(firstName(c.Author)),
+				html.EscapeString(base),
 				c.TargetLine,
 			)
 		}
@@ -131,8 +149,49 @@ func (a *App) renderCursorsOnly() {
 		cw = 7.5
 	}
 
+	viewW := 700.0
+	if scrollEl := byID("editor-scroll"); scrollEl.Truthy() {
+		if w := scrollEl.Get("clientWidth").Float(); w > 120 {
+			viewW = w - 90.0
+		}
+	}
+
+	lines, _ := a.engine.GetFileLines(a.engine.ActiveFile)
+
 	var b strings.Builder
 	for _, c := range cursors {
+		// Render highlight-and-drag or paste selection block behind the caret when active.
+		if c.Selection != nil && c.Selection.StartLine > 0 && c.Selection.EndLine >= c.Selection.StartLine {
+			selTop := float64(c.Selection.StartLine-1) * codeLineHeightPx
+			lineSpan := c.Selection.EndLine - c.Selection.StartLine + 1
+			selH := float64(lineSpan) * codeLineHeightPx
+			maxCols := 28
+			for ln := c.Selection.StartLine; ln <= c.Selection.EndLine; ln++ {
+				if ln-1 >= 0 && ln-1 < len(lines) {
+					n := len([]rune(lines[ln-1]))
+					if n > maxCols {
+						maxCols = n
+					}
+				}
+			}
+			if c.Selection.EndCol > maxCols {
+				maxCols = c.Selection.EndCol
+			}
+			selW := float64(maxCols)*cw + 16.0
+			if selW < 180 {
+				selW = 180
+			}
+			selCls := "sim-selection sel-" + c.Selection.Mode
+			styleColor := ""
+			if c.Selection.Mode == "select" {
+				styleColor = fmt.Sprintf("border-color:%s;", html.EscapeString(c.Color))
+			}
+			fmt.Fprintf(&b,
+				`<div class="%s" style="top:%.2fpx;left:0;width:%.2fpx;height:%.2fpx;%s"></div>`,
+				selCls, selTop, selW, selH, styleColor,
+			)
+		}
+
 		x := c.VisualCol * cw
 		y := (c.VisualLine - 1.0) * codeLineHeightPx
 		if y < 0 {
@@ -145,14 +204,19 @@ func (a *App) renderCursorsOnly() {
 		if actionLabel == "" {
 			actionLabel = "editing"
 		}
+		labelCls := "sim-label"
+		if x > viewW-145 {
+			labelCls = "sim-label flip-left"
+		}
 		fmt.Fprintf(&b,
 			`<div class="sim-cursor" style="transform:translate3d(%.2fpx, %.2fpx, 0);">`+
 				`<div class="sim-caret" style="background:%s;"><div class="sim-caret-glow" style="background:%s;"></div></div>`+
-				`<div class="sim-label" style="background:%s;"><span>%s</span><span class="sim-action">%s</span></div>`+
+				`<div class="%s" style="background:%s;"><span>%s</span><span class="sim-action">%s</span></div>`+
 				`</div>`,
 			x, y,
 			html.EscapeString(c.Color),
 			html.EscapeString(c.Color),
+			labelCls,
 			html.EscapeString(c.Color),
 			html.EscapeString(firstName(c.Author)),
 			html.EscapeString(actionLabel),

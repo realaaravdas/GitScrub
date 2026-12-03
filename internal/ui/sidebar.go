@@ -45,15 +45,18 @@ func (a *App) writeTreeNodes(b *strings.Builder, node *provider.TreeNode, depth 
 			}
 			expanded := a.expandedDirs[ch.Path] || filter != ""
 			caret := "▸"
+			folderIcon := iconFolder
 			if expanded {
 				caret = "▾"
+				folderIcon = iconFolderOpen
 			}
 			padLeft := 8 + depth*14
 			fmt.Fprintf(b,
-				`<div class="tree-row" data-tree-dir="%s" style="padding-left:%dpx;"><span class="tree-caret">%s</span><span class="tree-icon">📁</span><span class="tree-label">%s</span></div>`,
+				`<div class="tree-row" data-tree-dir="%s" style="padding-left:%dpx;"><span class="tree-caret">%s</span><span class="tree-icon" style="color:var(--accent);">%s</span><span class="tree-label">%s</span></div>`,
 				html.EscapeString(ch.Path),
 				padLeft,
 				caret,
+				folderIcon,
 				html.EscapeString(ch.Name),
 			)
 			if expanded {
@@ -74,11 +77,12 @@ func (a *App) writeTreeNodes(b *strings.Builder, node *provider.TreeNode, depth 
 			}
 			iconColor := fileIconColor(ch.Name)
 			fmt.Fprintf(b,
-				`<div class="tree-row%s" data-tree-file="%s" style="padding-left:%dpx;"><span class="tree-caret"></span><span class="tree-icon" style="color:%s;">●</span><span class="tree-label">%s</span>%s</div>`,
+				`<div class="tree-row%s" data-tree-file="%s" style="padding-left:%dpx;"><span class="tree-caret"></span><span class="tree-icon" style="color:%s;">%s</span><span class="tree-label">%s</span>%s</div>`,
 				activeCls,
 				html.EscapeString(ch.Path),
 				padLeft,
 				iconColor,
+				iconFile,
 				html.EscapeString(ch.Name),
 				dotHTML,
 			)

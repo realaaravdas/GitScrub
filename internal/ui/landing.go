@@ -21,10 +21,14 @@ func (a *App) renderLanding() {
 	advPanel := ""
 	if a.showLandingAdvanced {
 		advPanel = fmt.Sprintf(`
-		<div class="advanced-panel">
+		<div class="advanced-panel" style="grid-template-columns:1fr 140px 130px;">
 			<div class="field-group">
 				<label>Optional Access Token (Higher Rate Limit)</label>
 				<input id="landing-token" class="field-input mono" type="password" placeholder="ghp_... or glpat-..." value="%s" />
+			</div>
+			<div class="field-group">
+				<label>Branch (Optional)</label>
+				<input id="landing-branch" class="field-input mono" type="text" placeholder="default" value="%s" />
 			</div>
 			<div class="field-group">
 				<label>Commit Depth</label>
@@ -37,6 +41,7 @@ func (a *App) renderLanding() {
 			</div>
 		</div>`,
 			html.EscapeString(a.token),
+			html.EscapeString(a.preferredBranch),
 			selectedIf(a.maxCommits == 10),
 			selectedIf(a.maxCommits == 15),
 			selectedIf(a.maxCommits == 25),
@@ -157,6 +162,12 @@ func (a *App) bindLandingEvents() {
 			setStorage("gitscrub-token", a.token)
 		})
 	}
+	br := byID("landing-branch")
+	if br.Truthy() {
+		addEvent(br, "input", func(ev js.Value) {
+			a.preferredBranch = strings.TrimSpace(br.Get("value").String())
+		})
+	}
 	depth := byID("landing-depth")
 	if depth.Truthy() {
 		addEvent(depth, "change", func(ev js.Value) {
@@ -176,6 +187,9 @@ func (a *App) syncLandingInputs() {
 	if tok := byID("landing-token"); tok.Truthy() {
 		a.token = strings.TrimSpace(tok.Get("value").String())
 		setStorage("gitscrub-token", a.token)
+	}
+	if br := byID("landing-branch"); br.Truthy() {
+		a.preferredBranch = strings.TrimSpace(br.Get("value").String())
 	}
 }
 
