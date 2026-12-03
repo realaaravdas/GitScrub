@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GitScrub — Replay Any Repository</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('gitscrub-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        } else {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div id="app">
+    <div class="boot-screen">
+      <div class="boot-spinner"></div>
+      <div class="boot-label">Loading GitScrub WASM Engine…</div>
+    </div>
+  </div>
+
+  <script src="wasm_exec.js"></script>
+  <script>
+    (async function bootWasm() {
+      const go = new Go();
+      try {
+        let result;
+        if (WebAssembly.instantiateStreaming) {
+          result = await WebAssembly.instantiateStreaming(fetch("app.wasm"), go.importObject);
+        } else {
+          const resp = await fetch("app.wasm");
+          const bytes = await resp.arrayBuffer();
+          result = await WebAssembly.instantiate(bytes, go.importObject);
+        }
+        go.run(result.instance);
+      } catch (err) {
+        console.error("Failed to start GitScrub WASM:", err);
+        const app = document.getElementById("app");
+        if (app) {
+          app.innerHTML = '<div class="boot-screen"><div class="boot-error">Could not initialize Go WebAssembly runtime. Please reload or serve over HTTP.</div></div>';
+        }
+      }
+    })();
+  </script>
+</body>
+</html>
