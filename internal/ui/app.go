@@ -38,6 +38,9 @@ type App struct {
 	progress            provider.LoadProgress
 	loadError           string
 	repoCache           map[string]*provider.Repository
+	currentCacheKey     string
+	loadedFromCache     bool
+	copiedGitLogCmd     bool
 
 	engine               *replay.Engine
 	expandedDirs         map[string]bool
@@ -60,7 +63,7 @@ func NewApp() *App {
 	a := &App{
 		view:                 viewHome,
 		token:                getStorage("gitscrub-token", ""),
-		maxCommits:           15,
+		maxCommits:           10,
 		repoCache:            make(map[string]*provider.Repository),
 		expandedDirs:         make(map[string]bool),
 		zoomStart:            0,
@@ -231,6 +234,30 @@ func (a *App) handleAction(action string, el js.Value) {
 		u := el.Call("getAttribute", "data-url").String()
 		a.urlInput = u
 		a.startRepoLoad(u)
+	case "load-cached":
+		key := el.Call("getAttribute", "data-cache-key").String()
+		u := el.Call("getAttribute", "data-url").String()
+		a.loadCachedRepo(key, u)
+	case "refresh-repo":
+		a.refreshCurrentRepo()
+	case "copy-gitlog-cmd":
+		nav := js.Global().Get("navigator")
+		if nav.Truthy() && nav.Get("clipboard").Truthy() {
+			nav.Get("clipboard").Call("writeText", "git log -n 20 -p > history.patch")
+		}
+		a.copiedGitLogCmd = true
+		a.renderLanding()
+	case "trigger-patch-upload":
+		if inp := byID("patch-file-input"); inp.Truthy() {
+			inp.Call("click")
+		}
+	case "retry-with-token":
+		if tok := byID("err-token-input"); tok.Truthy() {
+			a.token = strings.TrimSpace(tok.Get("value").String())
+			setStorage("gitscrub-token", a.token)
+		}
+		a.loadError = ""
+		a.startRepoLoad(a.urlInput)
 	case "cancel-load":
 		if a.loadCancel != nil {
 			a.loadCancel()
@@ -295,7 +322,91 @@ func (a *App) loadDemoRepo() {
 		a.renderLanding()
 		return
 	}
+	a.loadedFromCache = false
+	a.currentCacheKey = ""
 	a.enterWorkspace(repo)
+}
+
+func (a *App) loadCachedRepo(key, rawURL string) {
+	if a.loading || key == "" {
+		return
+	}
+	if cached, ok := a.repoCache[key]; ok && cached != nil {
+		a.urlInput = rawURL
+		a.loadedFromCache = true
+		a.currentCacheKey = key
+		a.enterWorkspace(cached)
+		return
+	}
+	go func() {
+		if cached, ok := loadRepoFromPersistentCache(key); ok {
+			a.repoCache[key] = cached
+			a.urlInput = rawURL
+			a.loadedFromCache = true
+			a.currentCacheKey = key
+			a.enterWorkspace(cached)
+			return
+		}
+		// Cache miss: fall back to normal load if URL is present.
+		if rawURL != "" {
+			a.startRepoLoad(rawURL)
+		}
+	}()
+}
+
+func (a *App) refreshCurrentRepo() {
+	if a.engine == nil || a.engine.Repo.IsDemo {
+		return
+	}
+	rawURL := a.urlInput
+	if rawURL == "" {
+		rawURL = a.engine.Repo.Ref.WebURL()
+	}
+	key := a.currentCacheKey
+	delete(a.repoCache, key)
+	a.view = viewLanding
+	a.engine.Playing = false
+	go func() {
+		deleteRepoFromPersistentCache(key)
+		a.startRepoLoad(rawURL)
+	}()
+}
+
+func (a *App) handlePatchFile(file js.Value) {
+	if !file.Truthy() || a.loading {
+		return
+	}
+	name := file.Get("name").String()
+	a.loading = true
+	a.loadError = ""
+	a.progress = provider.LoadProgress{
+		Stage:      "Timeline",
+		StageIndex: 5,
+		Detail:     "Parsing local patch " + name + " (0 API calls)…",
+		Done:       1,
+		Total:      2,
+	}
+	a.renderLanding()
+
+	go func() {
+		txtVal, ok := awaitPromise(file.Call("text"))
+		if !ok || txtVal.Type() != js.TypeString {
+			a.loading = false
+			a.loadError = "Could not read selected patch file."
+			a.renderLanding()
+			return
+		}
+		repo, err := provider.ParseGitLogPatch(name, txtVal.String())
+		a.loading = false
+		if err != nil {
+			a.loadError = err.Error()
+			a.renderLanding()
+			return
+		}
+		a.loadedFromCache = false
+		a.currentCacheKey = ""
+		a.enterWorkspace(repo)
+	}()
 }
 
 func (a *App) startRepoLoad(rawURL string) {
@@ -322,6 +433,8 @@ func (a *App) startRepoLoad(rawURL string) {
 	if cached, ok := a.repoCache[cacheKey]; ok && cached != nil {
 		a.urlInput = rawURL
 		a.loadError = ""
+		a.loadedFromCache = true
+		a.currentCacheKey = cacheKey
 		a.enterWorkspace(cached)
 		return
 	}
@@ -332,7 +445,7 @@ func (a *App) startRepoLoad(rawURL string) {
 	a.progress = provider.LoadProgress{
 		Stage:      "Repo",
 		StageIndex: 1,
-		Detail:     "Resolving " + ref.DisplayName() + "…",
+		Detail:     "Checking local cache & resolving " + ref.DisplayName() + "…",
 		Done:       0,
 		Total:      1,
 	}
@@ -353,6 +466,18 @@ func (a *App) startRepoLoad(rawURL string) {
 				a.renderLanding()
 			}
 		}()
+
+		// Check persistent Cache API / localStorage before making any network calls!
+		if cached, ok := loadRepoFromPersistentCache(cacheKey); ok {
+			a.repoCache[cacheKey] = cached
+			a.loading = false
+			a.loadCancel = nil
+			a.loadedFromCache = true
+			a.currentCacheKey = cacheKey
+			a.enterWorkspace(cached)
+			return
+		}
+
 		var repo *provider.Repository
 		var fetchErr error
 
@@ -395,6 +520,14 @@ func (a *App) startRepoLoad(rawURL string) {
 		resolvedKey := fmt.Sprintf("%s/%s@%s#%d", ref.Host, ref.DisplayName(), repo.DefaultBranch, depth)
 		a.repoCache[cacheKey] = repo
 		a.repoCache[resolvedKey] = repo
+		a.loadedFromCache = false
+		a.currentCacheKey = resolvedKey
+
+		// Persist asynchronously into browser Cache API so future reloads need 0 API calls.
+		go saveRepoToPersistentCache(resolvedKey, rawURL, repo)
+		if cacheKey != resolvedKey {
+			go saveRepoToPersistentCache(cacheKey, rawURL, repo)
+		}
 
 		a.loading = false
 		a.loadCancel = nil
@@ -454,6 +587,13 @@ func (a *App) renderWorkspaceShell() {
 		fmt.Fprintf(&branchOpts, `<option value="%s"%s>%s</option>`, html.EscapeString(b), sel, html.EscapeString(b))
 	}
 
+	cacheBadgeHTML := ""
+	if a.loadedFromCache && !repo.IsDemo && repo.Ref.Host != "local" {
+		cacheBadgeHTML = `<button class="btn-pill cached-pill" data-action="refresh-repo" title="Loaded from local browser cache (0 API calls) — Click to refresh">Cached · ↻</button>`
+	} else if !repo.IsDemo && repo.Ref.Host != "local" {
+		cacheBadgeHTML = `<button class="icon-btn" data-action="refresh-repo" title="Refresh Repository from Remote">↻</button>`
+	}
+
 	markup := fmt.Sprintf(`
 	<div class="workspace">
 		<header class="topbar">
@@ -466,6 +606,7 @@ func (a *App) renderWorkspaceShell() {
 					<span class="branch-ico">%s</span>
 					<select id="branch-select" class="branch-select">%s</select>
 				</label>
+				%s
 			</div>
 			<div class="topbar-center">
 				<div class="transport-group">
@@ -574,6 +715,7 @@ func (a *App) renderWorkspaceShell() {
 		html.EscapeString(repo.Name),
 		iconBranch,
 		branchOpts.String(),
+		cacheBadgeHTML,
 		iconPrev,
 		iconPause,
 		iconNext,
@@ -815,7 +957,7 @@ func (a *App) openFile(filePath string) {
 	}
 
 	// Otherwise fetch raw file on demand from GitHub/GitLab!
-	if a.engine.Repo.IsDemo {
+	if a.engine.Repo.IsDemo || a.engine.Repo.Ref.Host == "local" {
 		a.refreshWorkspaceUI()
 		return
 	}
@@ -884,6 +1026,7 @@ func (a *App) renderSettingsModal() {
 			<div class="field-group">
 				<label>Commit Window Depth (Next Load)</label>
 				<select id="modal-depth" class="field-input">
+					<option value="8" %s>8 commits</option>
 					<option value="10" %s>10 commits</option>
 					<option value="15" %s>15 commits</option>
 					<option value="25" %s>25 commits</option>
@@ -897,6 +1040,7 @@ func (a *App) renderSettingsModal() {
 		</div>
 	</div>`,
 		html.EscapeString(a.token),
+		selectedIf(a.maxCommits == 8),
 		selectedIf(a.maxCommits == 10),
 		selectedIf(a.maxCommits == 15),
 		selectedIf(a.maxCommits == 25),

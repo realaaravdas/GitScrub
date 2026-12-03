@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,32 +170,34 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 	curProg.FilesFound = len(allFiles)
 	progMu.Unlock()
 
-	// Fetch branch list concurrently with a short timeout (non-fatal).
+	// Fetch branch list concurrently only if we have ample quota or a token (non-fatal).
 	branches := []string{branch}
 	var branchesMu sync.Mutex
 	var branchWg sync.WaitGroup
-	branchWg.Add(1)
-	go func() {
-		defer branchWg.Done()
-		bCtx, bCancel := context.WithTimeout(ctx, 5*time.Second)
-		defer bCancel()
-		var ghBranches []ghBranchResp
-		if err := fetchJSONWithBytes(bCtx, rawClient, fmt.Sprintf("%s/branches?per_page=30", apiBase), token, &ghBranches, nil); err == nil && len(ghBranches) > 0 {
-			out := make([]string, 0, len(ghBranches)+1)
-			seen := make(map[string]bool)
-			out = append(out, branch)
-			seen[branch] = true
-			for _, b := range ghBranches {
-				if b.Name != "" && !seen[b.Name] {
-					seen[b.Name] = true
-					out = append(out, b.Name)
+	if strings.TrimSpace(token) != "" || lastRemainingQuota(treeURL) >= 10 {
+		branchWg.Add(1)
+		go func() {
+			defer branchWg.Done()
+			bCtx, bCancel := context.WithTimeout(ctx, 5*time.Second)
+			defer bCancel()
+			var ghBranches []ghBranchResp
+			if err := fetchJSONWithBytes(bCtx, rawClient, fmt.Sprintf("%s/branches?per_page=30", apiBase), token, &ghBranches, nil); err == nil && len(ghBranches) > 0 {
+				out := make([]string, 0, len(ghBranches)+1)
+				seen := make(map[string]bool)
+				out = append(out, branch)
+				seen[branch] = true
+				for _, b := range ghBranches {
+					if b.Name != "" && !seen[b.Name] {
+						seen[b.Name] = true
+						out = append(out, b.Name)
+					}
 				}
+				branchesMu.Lock()
+				branches = out
+				branchesMu.Unlock()
 			}
-			branchesMu.Lock()
-			branches = out
-			branchesMu.Unlock()
-		}
-	}()
+		}()
+	}
 
 	// Fetch individual commit patches concurrently (6 workers).
 	setStage(3, "Diffs", fmt.Sprintf("Fetching %d commit diffs…", len(listItems)), 0, len(listItems))
@@ -434,6 +437,58 @@ func fetchGitHubRawWithClient(ctx context.Context, client *http.Client, ref gitu
 	return string(body), nil
 }
 
+var (
+	quotaMu        sync.Mutex
+	ghQuotaLeft    = -1
+	ghQuotaResetAt time.Time
+)
+
+func lastRemainingQuota(_ string) int {
+	quotaMu.Lock()
+	defer quotaMu.Unlock()
+	if ghQuotaLeft < 0 {
+		return 60
+	}
+	return ghQuotaLeft
+}
+
+func recordRateLimitHeaders(h http.Header) {
+	remStr := h.Get("X-RateLimit-Remaining")
+	resetStr := h.Get("X-RateLimit-Reset")
+	if remStr == "" && resetStr == "" {
+		return
+	}
+	quotaMu.Lock()
+	defer quotaMu.Unlock()
+	if remStr != "" {
+		if n, err := strconv.Atoi(remStr); err == nil {
+			ghQuotaLeft = n
+		}
+	}
+	if resetStr != "" {
+		if ts, err := strconv.ParseInt(resetStr, 10, 64); err == nil && ts > 0 {
+			ghQuotaResetAt = time.Unix(ts, 0)
+		}
+	}
+}
+
+func formatQuotaResetHint() string {
+	quotaMu.Lock()
+	resetAt := ghQuotaResetAt
+	quotaMu.Unlock()
+	if resetAt.IsZero() {
+		return ""
+	}
+	rem := time.Until(resetAt)
+	if rem <= 0 {
+		return " (resets shortly)"
+	}
+	if rem < time.Minute {
+		return fmt.Sprintf(" (resets in %ds)", int(rem.Seconds()))
+	}
+	return fmt.Sprintf(" (resets in %dm)", int(rem.Minutes())+1)
+}
+
 func fetchJSONWithBytes(ctx context.Context, client *http.Client, targetURL, token string, out any, onBytes func(int64)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -449,12 +504,13 @@ func fetchJSONWithBytes(ctx context.Context, client *http.Client, targetURL, tok
 		return fmt.Errorf("network error contacting %s: %w", targetURL, err)
 	}
 	defer resp.Body.Close()
+	recordRateLimitHeaders(resp.Header)
 
 	if resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("repository or branch not found (404). Make sure the repository is public")
 	}
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return fmt.Errorf("GitHub API rate limit reached (HTTP %d). Add an optional Personal Access Token in Options or explore the Built-in Demo", resp.StatusCode)
+		return fmt.Errorf("GitHub API rate limit reached (HTTP %d)%s. Drop a `git log -p` patch below, or add a free Personal Access Token", resp.StatusCode, formatQuotaResetHint())
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return fmt.Errorf("GitHub token rejected (401). Check your Personal Access Token in Options")

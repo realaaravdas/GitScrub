@@ -33,6 +33,7 @@ func (a *App) renderLanding() {
 			<div class="field-group">
 				<label>Commit Depth</label>
 				<select id="landing-depth" class="field-input">
+					<option value="8" %s>8 commits</option>
 					<option value="10" %s>10 commits</option>
 					<option value="15" %s>15 commits</option>
 					<option value="25" %s>25 commits</option>
@@ -42,6 +43,7 @@ func (a *App) renderLanding() {
 		</div>`,
 			html.EscapeString(a.token),
 			html.EscapeString(a.preferredBranch),
+			selectedIf(a.maxCommits == 8),
 			selectedIf(a.maxCommits == 10),
 			selectedIf(a.maxCommits == 15),
 			selectedIf(a.maxCommits == 25),
@@ -53,7 +55,39 @@ func (a *App) renderLanding() {
 	if a.loading {
 		statusHTML = renderLoadingCardHTML(a.progress)
 	} else if a.loadError != "" {
-		statusHTML = fmt.Sprintf(`<div class="status-banner error">%s</div>`, html.EscapeString(a.loadError))
+		recoveryHTML := ""
+		if strings.Contains(strings.ToLower(a.loadError), "rate limit") {
+			recoveryHTML = fmt.Sprintf(`
+			<div class="error-recovery">
+				<input id="err-token-input" class="field-input mono" type="password" placeholder="Paste GitHub token (ghp_...) for 5,000 req/hr" value="%s" />
+				<button type="button" class="btn-primary" style="padding:7px 14px;font-size:12px;" data-action="retry-with-token">Retry</button>
+				<button type="button" class="btn-pill" data-action="trigger-patch-upload">Upload git log -p</button>
+			</div>`, html.EscapeString(a.token))
+		}
+		statusHTML = fmt.Sprintf(`<div class="status-banner error"><div>%s</div>%s</div>`, html.EscapeString(a.loadError), recoveryHTML)
+	}
+
+	recentHTML := ""
+	if recent := listRecentCachedRepos(); len(recent) > 0 {
+		var rb strings.Builder
+		rb.WriteString(`<div class="quick-picks"><span class="quick-label">Cached (0 API calls):</span>`)
+		for _, r := range recent {
+			rb.WriteString(fmt.Sprintf(
+				`<button class="btn-pill" data-action="load-cached" data-cache-key="%s" data-url="%s" title="%d commits cached locally">%s <span style="opacity:0.65;">(%s)</span></button>`,
+				html.EscapeString(r.Key),
+				html.EscapeString(r.URL),
+				r.Commits,
+				html.EscapeString(r.Name),
+				html.EscapeString(r.Branch),
+			))
+		}
+		rb.WriteString(`</div>`)
+		recentHTML = rb.String()
+	}
+
+	copyCmdText := "Copy: git log -n 20 -p > history.patch"
+	if a.copiedGitLogCmd {
+		copyCmdText = "Copied git log command!"
 	}
 
 	disabledAttr := ""
@@ -89,8 +123,15 @@ func (a *App) renderLanding() {
 				<button class="btn-pill active" data-action="load-demo">Interactive Demo (novakit)</button>
 				<button class="btn-pill" data-action="load-preset" data-url="https://github.com/octocat/Hello-World.git">octocat/Hello-World</button>
 				<button class="btn-pill" data-action="load-preset" data-url="https://github.com/golang/example">golang/example</button>
-				<button class="btn-pill" data-action="load-preset" data-url="https://github.com/kelseyhightower/nocode">kelseyhightower/nocode</button>
+				<button class="btn-pill" data-action="load-preset" data-url="https://gitlab.com/gitlab-org/cli">gitlab-org/cli</button>
 				<button class="advanced-toggle" data-action="toggle-advanced">Options ▾</button>
+			</div>
+			%s
+			<div class="offline-patch-bar">
+				<span class="quick-label">No API limits · Offline / Private repos:</span>
+				<input id="patch-file-input" type="file" accept=".patch,.diff,.txt,.log" style="display:none;" />
+				<button type="button" class="btn-pill" data-action="trigger-patch-upload">Upload git log -p file</button>
+				<button type="button" class="btn-pill mono" style="font-size:11px;" data-action="copy-gitlog-cmd">%s</button>
 			</div>
 			%s
 			%s
@@ -114,6 +155,8 @@ func (a *App) renderLanding() {
 		html.EscapeString(a.urlInput),
 		disabledAttr,
 		btnText,
+		recentHTML,
+		html.EscapeString(copyCmdText),
 		advPanel,
 		statusHTML,
 	)
@@ -157,6 +200,15 @@ func (a *App) bindLandingEvents() {
 			fmt.Sscanf(depth.Get("value").String(), "%d", &n)
 			if n > 0 {
 				a.maxCommits = n
+			}
+		})
+	}
+	patchInp := byID("patch-file-input")
+	if patchInp.Truthy() {
+		addEvent(patchInp, "change", func(ev js.Value) {
+			files := patchInp.Get("files")
+			if files.Truthy() && files.Get("length").Int() > 0 {
+				a.handlePatchFile(files.Index(0))
 			}
 		})
 	}
