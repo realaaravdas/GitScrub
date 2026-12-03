@@ -485,7 +485,7 @@ button {
 }
 
 .topbar-left {
-  flex: 1 1 260px;
+  flex: 0 1 auto;
 }
 
 .topbar-center {
@@ -493,8 +493,15 @@ button {
 }
 
 .topbar-right {
-  flex: 1 1 260px;
+  flex: 1 1 0;
   justify-content: flex-end;
+}
+
+.topbar .btn-pill,
+.topbar .brand-dot,
+.topbar .branch-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .repo-switcher {
@@ -594,11 +601,19 @@ button {
   border-radius: 9px;
   background: var(--bg-hover);
   border: 1px solid var(--border-hairline);
-  max-width: 300px;
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
   font-size: 12px;
 }
 
+#commit-sha {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .commit-pill-msg {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -801,7 +816,7 @@ button {
   position: relative;
   min-width: 100%;
   min-height: 100%;
-  padding: 12px 0 40px;
+  padding: 26px 0 40px;
   font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12.5px;
   line-height: 21px;
@@ -868,7 +883,7 @@ button {
 /* Floating Simulated Multiplayer Cursors */
 .cursor-layer {
   position: absolute;
-  top: 12px;
+  top: 26px;
   left: 74px; /* 58px line-num + 4px gutter + 12px margin */
   pointer-events: none;
   z-index: 15;

@@ -343,6 +343,11 @@ func (a *App) renderWorkspaceShell() {
 	repo := a.engine.Repo
 	root := byID("app")
 
+	fileCountLabel := fmt.Sprintf("%d files", len(repo.AllFiles))
+	if len(repo.AllFiles) == 1 {
+		fileCountLabel = "1 file"
+	}
+
 	markup := fmt.Sprintf(`
 	<div class="workspace">
 		<header class="topbar">
@@ -384,7 +389,7 @@ func (a *App) renderWorkspaceShell() {
 				<div class="sidebar-header">
 					<div class="sidebar-title-row">
 						<span>Explorer</span>
-						<span>%d files</span>
+						<span>%s</span>
 					</div>
 					<input id="sidebar-search" class="sidebar-search" type="text" placeholder="Filter files…" />
 				</div>
@@ -445,7 +450,7 @@ func (a *App) renderWorkspaceShell() {
 	<div id="modal-root"></div>`,
 		html.EscapeString(repo.Name),
 		html.EscapeString(repo.DefaultBranch),
-		len(repo.AllFiles),
+		fileCountLabel,
 		a.drawerHeight,
 	)
 
