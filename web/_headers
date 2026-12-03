@@ -1,0 +1,11 @@
+/*.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=3600
+
+/wasm_exec.js
+  Content-Type: application/javascript; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+/styles.css
+  Content-Type: text/css; charset=utf-8
+  Cache-Control: public, max-age=300
