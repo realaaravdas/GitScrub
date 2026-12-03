@@ -108,7 +108,7 @@ func (a *App) attachGlobalDelegation() {
 		// Handle active collaborator chip click (jump to their file)
 		if jumpEl := closestWithAttr(target, "data-jump-file"); jumpEl.Truthy() && a.engine != nil {
 			p := jumpEl.Call("getAttribute", "data-jump-file").String()
-			a.engine.ActiveFile = p
+			a.engine.SetActiveFile(p)
 			a.expandParentDirs(p)
 			a.refreshWorkspaceUI()
 			return
@@ -239,6 +239,11 @@ func (a *App) handleAction(action string, el js.Value) {
 		if a.engine != nil {
 			a.engine.FollowCursor = !a.engine.FollowCursor
 			a.updateTopbarState()
+		}
+	case "close-split":
+		if a.engine != nil {
+			a.engine.SecondaryFile = ""
+			a.renderEditor()
 		}
 	case "reset-zoom":
 		a.zoomStart = 0
@@ -439,16 +444,30 @@ func (a *App) renderWorkspaceShell() {
 				<div id="file-tree" class="file-tree"></div>
 			</aside>
 
-			<section class="editor-pane">
-				<div class="editor-header">
-					<div id="editor-breadcrumb" class="breadcrumb"></div>
-					<div id="active-editors" class="active-editors"></div>
+			<section id="editor-split" class="editor-split">
+				<div id="primary-pane" class="editor-pane editor-col">
+					<div class="editor-header">
+						<div id="editor-breadcrumb" class="breadcrumb"></div>
+						<div id="active-editors" class="active-editors"></div>
+					</div>
+					<div id="editor-scroll" class="editor-scroll">
+						<div class="code-canvas">
+							<span id="char-probe" style="position:absolute;visibility:hidden;white-space:pre;">MMMMMMMMMMMMMMMMMMMM</span>
+							<div id="code-lines"></div>
+							<div id="cursor-layer" class="cursor-layer"></div>
+						</div>
+					</div>
 				</div>
-				<div id="editor-scroll" class="editor-scroll">
-					<div class="code-canvas">
-						<span id="char-probe" style="position:absolute;visibility:hidden;white-space:pre;">MMMMMMMMMMMMMMMMMMMM</span>
-						<div id="code-lines"></div>
-						<div id="cursor-layer" class="cursor-layer"></div>
+				<div id="secondary-pane" class="editor-pane editor-col">
+					<div class="editor-header">
+						<div id="secondary-breadcrumb" class="breadcrumb"></div>
+						<button class="btn-pill split-close-btn" data-action="close-split" title="Close Split View">Close Split</button>
+					</div>
+					<div id="secondary-scroll" class="editor-scroll">
+						<div class="code-canvas">
+							<div id="secondary-code-lines"></div>
+							<div id="secondary-cursor-layer" class="cursor-layer"></div>
+						</div>
 					</div>
 				</div>
 			</section>
@@ -714,7 +733,7 @@ func (a *App) stepCommit(delta int) {
 	}
 	a.engine.SeekToCommit(next)
 	if len(a.engine.Repo.Commits[next].Files) > 0 {
-		a.engine.ActiveFile = a.engine.Repo.Commits[next].Files[0].Path
+		a.engine.SetActiveFile(a.engine.Repo.Commits[next].Files[0].Path)
 		a.expandParentDirs(a.engine.ActiveFile)
 	}
 	a.refreshWorkspaceUI()
@@ -725,7 +744,7 @@ func (a *App) openFile(filePath string) {
 		return
 	}
 	a.engine.FollowCursor = false
-	a.engine.ActiveFile = filePath
+	a.engine.SetActiveFile(filePath)
 	a.expandParentDirs(filePath)
 
 	// If file content is already available in live replay or FinalFiles, render immediately.
@@ -840,13 +859,19 @@ func (a *App) startAnimationLoop() {
 
 		if a.view == viewWorkspace && a.engine != nil {
 			prevFile := a.engine.ActiveFile
+			prevSecondary := a.engine.SecondaryFile
 			prevSelected := a.engine.SelectedEntry
 			wasPlaying := a.engine.Playing
 
 			changed := a.engine.Tick(dt)
 			if changed {
-				if a.engine.ActiveFile != prevFile {
-					a.expandParentDirs(a.engine.ActiveFile)
+				if a.engine.ActiveFile != prevFile || a.engine.SecondaryFile != prevSecondary {
+					if a.engine.ActiveFile != "" {
+						a.expandParentDirs(a.engine.ActiveFile)
+					}
+					if a.engine.SecondaryFile != "" {
+						a.expandParentDirs(a.engine.SecondaryFile)
+					}
 					a.renderFileTree()
 				}
 				a.renderEditor()

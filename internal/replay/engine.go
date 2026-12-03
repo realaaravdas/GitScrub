@@ -116,11 +116,24 @@ type Engine struct {
 	CurrentCommit  int
 	SelectedEntry  int
 	ActiveFile     string
+	SecondaryFile  string
 	Files          map[string][]string // live line buffers during replay
 	Cursors        map[string]*CursorState
 	LineHighlights map[string]map[int]*LineHighlight // file -> 1-based line -> highlight
 	appliedOpIdx   int
+
+	// Anti-strobe dwell & idle timers (wall-clock seconds)
+	primaryDwell   float64
+	primaryIdle    float64
+	secondaryDwell float64
+	secondaryIdle  float64
 }
+
+const (
+	minFileDwell          = 1.8
+	idleSwitchThreshold   = 0.55
+	secondaryCollapseIdle = 2.6
+)
 
 // NewEngine compiles a Repository's commits and diffs into a scrubbable, real-time replay Engine.
 func NewEngine(repo *provider.Repository) *Engine {
@@ -394,7 +407,22 @@ func (e *Engine) resetBuffers() {
 	}
 	e.Cursors = make(map[string]*CursorState)
 	e.LineHighlights = make(map[string]map[int]*LineHighlight)
+	e.SecondaryFile = ""
+	e.primaryDwell = 0
+	e.primaryIdle = 0
+	e.secondaryDwell = 0
+	e.secondaryIdle = 0
 	e.appliedOpIdx = -1
+}
+
+// SetActiveFile switches the primary pane manually and resets dwell timers.
+func (e *Engine) SetActiveFile(file string) {
+	e.ActiveFile = file
+	if e.SecondaryFile == file {
+		e.SecondaryFile = ""
+	}
+	e.primaryDwell = 0
+	e.primaryIdle = 0
 }
 
 // SeekToProgress jumps immediately to a normalized timeline fraction [0.0..1.0].
@@ -463,16 +491,19 @@ func (e *Engine) SeekToProgress(progress float64) {
 	// Apply ops forward up to targetIdx.
 	snapOnSeek := (targetIdx - e.appliedOpIdx) > 12
 	for i := e.appliedOpIdx + 1; i <= targetIdx; i++ {
-		e.applyOp(e.Ops[i].Op, !snapOnSeek)
+		e.applyOp(e.Ops[i].Op, !snapOnSeek, snapOnSeek)
 	}
 	e.appliedOpIdx = targetIdx
 
-	// Snap cursor visual coordinates cleanly on manual seek.
+	// Snap cursor visual coordinates and split-pane state cleanly on manual seek.
 	if snapOnSeek {
 		for _, cur := range e.Cursors {
 			cur.VisualLine = float64(cur.TargetLine)
 			cur.VisualCol = float64(cur.TargetCol)
 		}
+		e.primaryDwell = 0
+		e.primaryIdle = 0
+		e.syncConcurrentSecondaryOnSeek(progress)
 	}
 
 	// Update CurrentCommit and SelectedEntry from progress.
@@ -521,8 +552,21 @@ func (e *Engine) SeekToEntry(entryID int) {
 		target = ent.EndFrac
 	}
 	e.SeekToProgress(target)
-	e.ActiveFile = ent.File
+	e.SetActiveFile(ent.File)
 	e.SelectedEntry = entryID
+	e.syncConcurrentSecondaryOnSeek(target)
+}
+
+func (e *Engine) syncConcurrentSecondaryOnSeek(progress float64) {
+	e.SecondaryFile = ""
+	for _, ent := range e.Entries {
+		if progress >= ent.StartFrac && progress <= ent.EndFrac && ent.File != e.ActiveFile {
+			e.SecondaryFile = ent.File
+			e.secondaryDwell = 0
+			e.secondaryIdle = 0
+			return
+		}
+	}
 }
 
 // Tick advances playback by dt seconds and smoothly animates simulated cursors and highlights.
@@ -559,12 +603,27 @@ func (e *Engine) Tick(dt float64) bool {
 		cur.LastActive += dt
 	}
 
+	// Advance dwell & idle timers for anti-strobe hysteresis.
+	e.primaryDwell += dt
+	e.primaryIdle += dt
+	if e.SecondaryFile != "" {
+		e.secondaryDwell += dt
+		e.secondaryIdle += dt
+		if e.secondaryIdle >= secondaryCollapseIdle && e.secondaryDwell >= 2.0 {
+			e.SecondaryFile = ""
+			e.secondaryDwell = 0
+			e.secondaryIdle = 0
+			changed = true
+		}
+	}
+
 	if !e.Playing || e.TotalDuration <= 0 {
 		return changed
 	}
 
 	prevOp := e.appliedOpIdx
 	prevFile := e.ActiveFile
+	prevSecondary := e.SecondaryFile
 
 	deltaFrac := (dt * e.Speed) / e.TotalDuration
 	nextProg := e.Progress + deltaFrac
@@ -574,13 +633,13 @@ func (e *Engine) Tick(dt float64) bool {
 	}
 	e.SeekToProgress(nextProg)
 
-	if e.appliedOpIdx != prevOp || e.ActiveFile != prevFile {
+	if e.appliedOpIdx != prevOp || e.ActiveFile != prevFile || e.SecondaryFile != prevSecondary {
 		changed = true
 	}
 	return changed
 }
 
-func (e *Engine) applyOp(op diff.EditOp, highlight bool) {
+func (e *Engine) applyOp(op diff.EditOp, highlight bool, allowInstantSwitch bool) {
 	e.CurrentCommit = op.CommitIdx
 
 	cur, ok := e.Cursors[op.Author]
@@ -599,9 +658,42 @@ func (e *Engine) applyOp(op diff.EditOp, highlight bool) {
 	cur.File = op.File
 	cur.LastActive = 0
 
-	// Always follow the actively editing file if FollowCursor is enabled, or if no file is open yet.
+	if op.File == e.ActiveFile {
+		e.primaryIdle = 0
+	} else if op.File == e.SecondaryFile {
+		e.secondaryIdle = 0
+	}
+
 	if e.FollowCursor || e.ActiveFile == "" {
-		e.ActiveFile = op.File
+		if e.ActiveFile == "" {
+			e.ActiveFile = op.File
+			e.primaryDwell = 0
+			e.primaryIdle = 0
+		} else if allowInstantSwitch {
+			e.ActiveFile = op.File
+			if e.SecondaryFile == op.File {
+				e.SecondaryFile = ""
+			}
+			e.primaryDwell = 0
+			e.primaryIdle = 0
+		} else if op.File != e.ActiveFile && op.File != e.SecondaryFile {
+			if e.primaryIdle < idleSwitchThreshold {
+				// Primary file is actively receiving edits -> open concurrent file in split pane!
+				if e.SecondaryFile == "" || (e.secondaryDwell >= minFileDwell && e.secondaryIdle >= idleSwitchThreshold) {
+					e.SecondaryFile = op.File
+					e.secondaryDwell = 0
+					e.secondaryIdle = 0
+				}
+			} else if e.primaryDwell >= minFileDwell {
+				// Primary file has rested long enough -> calm transition.
+				e.ActiveFile = op.File
+				if e.SecondaryFile == op.File {
+					e.SecondaryFile = ""
+				}
+				e.primaryDwell = 0
+				e.primaryIdle = 0
+			}
+		}
 	}
 
 	lines := e.Files[op.File]

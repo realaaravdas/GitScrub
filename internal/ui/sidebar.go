@@ -67,7 +67,7 @@ func (a *App) writeTreeNodes(b *strings.Builder, node *provider.TreeNode, depth 
 				continue
 			}
 			activeCls := ""
-			if ch.Path == a.engine.ActiveFile {
+			if ch.Path == a.engine.ActiveFile || ch.Path == a.engine.SecondaryFile {
 				activeCls = " active"
 			}
 			padLeft := 8 + depth*14

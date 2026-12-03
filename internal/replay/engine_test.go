@@ -68,3 +68,38 @@ func TestReplayEngineDemoPlaybackAndScrub(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayAntiStrobeDwellAndSplitPane(t *testing.T) {
+	repo, err := provider.LoadDemoBranch("main")
+	if err != nil {
+		t.Fatalf("LoadDemoBranch failed: %v", err)
+	}
+	eng := NewEngine(repo)
+	eng.Playing = true
+	eng.Speed = 4.0
+
+	const dt = 0.05
+	var lastSwitchTime float64 = -10.0
+	prevPrimary := eng.ActiveFile
+	sawSplitPane := false
+	elapsed := 0.0
+
+	for eng.Playing && elapsed < 30.0 {
+		eng.Tick(dt)
+		elapsed += dt
+		if eng.SecondaryFile != "" && eng.SecondaryFile != eng.ActiveFile {
+			sawSplitPane = true
+		}
+		if eng.ActiveFile != prevPrimary {
+			if lastSwitchTime >= 0 && (elapsed-lastSwitchTime) < 1.75 {
+				t.Fatalf("rapid file-switching strobe detected: switched %s -> %s after only %.2fs", prevPrimary, eng.ActiveFile, elapsed-lastSwitchTime)
+			}
+			lastSwitchTime = elapsed
+			prevPrimary = eng.ActiveFile
+		}
+	}
+
+	if !sawSplitPane {
+		t.Fatal("expected SecondaryFile split pane to open automatically during concurrent multi-author playback")
+	}
+}

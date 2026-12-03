@@ -19,83 +19,106 @@ func (a *App) renderEditor() {
 		return
 	}
 
-	// Render breadcrumb & active authors header.
-	bc := byID("editor-breadcrumb")
-	if bc.Truthy() {
-		if a.engine.ActiveFile == "" {
-			setHTML(bc, `<span class="breadcrumb-file">Select a file to inspect</span>`)
+	splitActive := a.engine.SecondaryFile != "" && a.engine.SecondaryFile != a.engine.ActiveFile
+	if splitEl := byID("editor-split"); splitEl.Truthy() {
+		if splitActive {
+			splitEl.Get("classList").Call("add", "split-active")
 		} else {
-			parts := strings.Split(a.engine.ActiveFile, "/")
-			var sb strings.Builder
-			for i, p := range parts {
-				if i > 0 {
-					sb.WriteString(`<span style="opacity:0.45;">/</span>`)
-				}
-				if i == len(parts)-1 {
-					fmt.Fprintf(&sb, `<span class="breadcrumb-file">%s</span>`, html.EscapeString(p))
-				} else {
-					fmt.Fprintf(&sb, `<span>%s</span>`, html.EscapeString(p))
-				}
-			}
-			setHTML(bc, sb.String())
+			splitEl.Get("classList").Call("remove", "split-active")
 		}
 	}
 
-	// Active editors pills (shows concurrent multi-author editing across files!)
+	a.renderBreadcrumbInto(a.engine.ActiveFile, "editor-breadcrumb")
+	a.renderActiveEditorsPills()
+	a.renderCodeInto(a.engine.ActiveFile, "code-lines")
+
+	if splitActive {
+		a.renderBreadcrumbInto(a.engine.SecondaryFile, "secondary-breadcrumb")
+		a.renderCodeInto(a.engine.SecondaryFile, "secondary-code-lines")
+	}
+
+	a.measureCharWidth()
+	a.renderCursorsOnly()
+}
+
+func (a *App) renderBreadcrumbInto(file, bcID string) {
+	bc := byID(bcID)
+	if !bc.Truthy() {
+		return
+	}
+	if file == "" {
+		setHTML(bc, `<span class="breadcrumb-file">Select a file to inspect</span>`)
+		return
+	}
+	parts := strings.Split(file, "/")
+	var sb strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			sb.WriteString(`<span style="opacity:0.45;">/</span>`)
+		}
+		if i == len(parts)-1 {
+			fmt.Fprintf(&sb, `<span class="breadcrumb-file">%s</span>`, html.EscapeString(p))
+		} else {
+			fmt.Fprintf(&sb, `<span>%s</span>`, html.EscapeString(p))
+		}
+	}
+	setHTML(bc, sb.String())
+}
+
+func (a *App) renderActiveEditorsPills() {
 	activeEd := byID("active-editors")
-	if activeEd.Truthy() {
-		allCursors := a.engine.AllActiveCursors()
-		var sb strings.Builder
-		if len(allCursors) >= 2 {
-			badgeText := fmt.Sprintf("%d editing", len(allCursors))
-			if a.engine.CurrentCommit >= 0 && a.engine.CurrentCommit < len(a.engine.Repo.Commits) {
-				cc := a.engine.Repo.Commits[a.engine.CurrentCommit]
-				if cc.IsMerge {
-					badgeText = "Merge · 2+ editing"
-				} else if cc.IsRebase {
-					badgeText = "Rebase · 2+ editing"
-				}
-			}
-			fmt.Fprintf(&sb, `<span class="concurrent-badge">%s %s</span>`, iconMerge, html.EscapeString(badgeText))
-		}
-		for _, c := range allCursors {
-			base := filepath.Base(c.File)
-			fmt.Fprintf(&sb,
-				`<button class="editor-author-chip" data-jump-file="%s" style="background:%s;" title="Jump to %s (%s)">%s · %s:%d</button>`,
-				html.EscapeString(c.File),
-				html.EscapeString(c.Color),
-				html.EscapeString(c.Author),
-				html.EscapeString(c.File),
-				html.EscapeString(firstName(c.Author)),
-				html.EscapeString(base),
-				c.TargetLine,
-			)
-		}
-		setHTML(activeEd, sb.String())
+	if !activeEd.Truthy() || a.engine == nil {
+		return
 	}
+	allCursors := a.engine.AllActiveCursors()
+	var sb strings.Builder
+	if len(allCursors) >= 2 {
+		badgeText := fmt.Sprintf("%d editing", len(allCursors))
+		if a.engine.CurrentCommit >= 0 && a.engine.CurrentCommit < len(a.engine.Repo.Commits) {
+			cc := a.engine.Repo.Commits[a.engine.CurrentCommit]
+			if cc.IsMerge {
+				badgeText = "Merge · 2+ editing"
+			} else if cc.IsRebase {
+				badgeText = "Rebase · 2+ editing"
+			}
+		}
+		fmt.Fprintf(&sb, `<span class="concurrent-badge">%s %s</span>`, iconMerge, html.EscapeString(badgeText))
+	}
+	for _, c := range allCursors {
+		base := filepath.Base(c.File)
+		fmt.Fprintf(&sb,
+			`<button class="editor-author-chip" data-jump-file="%s" style="background:%s;" title="Jump to %s (%s)">%s · %s:%d</button>`,
+			html.EscapeString(c.File),
+			html.EscapeString(c.Color),
+			html.EscapeString(c.Author),
+			html.EscapeString(c.File),
+			html.EscapeString(firstName(c.Author)),
+			html.EscapeString(base),
+			c.TargetLine,
+		)
+	}
+	setHTML(activeEd, sb.String())
+}
 
-	codeEl := byID("code-lines")
+func (a *App) renderCodeInto(file, codeElID string) {
+	codeEl := byID(codeElID)
 	if !codeEl.Truthy() {
 		return
 	}
 
-	file := a.engine.ActiveFile
 	if file == "" {
 		setHTML(codeEl, `<div class="editor-empty"><div>Press <strong>Play</strong> or click any file on the left to start exploring.</div></div>`)
-		a.renderCursorsOnly()
 		return
 	}
 
 	if a.fetchingFile == file {
 		setHTML(codeEl, fmt.Sprintf(`<div class="editor-empty"><div class="boot-spinner"></div><div>Fetching <span class="mono">%s</span>…</div></div>`, html.EscapeString(file)))
-		a.renderCursorsOnly()
 		return
 	}
 
 	lines, ok := a.engine.GetFileLines(file)
 	if !ok {
 		setHTML(codeEl, fmt.Sprintf(`<div class="editor-empty"><div>File <span class="mono">%s</span> has not been created yet at this point in the timeline.</div></div>`, html.EscapeString(file)))
-		a.renderCursorsOnly()
 		return
 	}
 
@@ -128,17 +151,28 @@ func (a *App) renderEditor() {
 	}
 
 	setHTML(codeEl, b.String())
-	a.measureCharWidth()
-	a.renderCursorsOnly()
 }
 
 func (a *App) renderCursorsOnly() {
-	layer := byID("cursor-layer")
-	if !layer.Truthy() || a.engine == nil {
+	if a.engine == nil {
 		return
 	}
+	a.renderCursorsInto(a.engine.ActiveFile, "cursor-layer", "editor-scroll")
+	if a.engine.SecondaryFile != "" && a.engine.SecondaryFile != a.engine.ActiveFile {
+		a.renderCursorsInto(a.engine.SecondaryFile, "secondary-cursor-layer", "secondary-scroll")
+	} else {
+		if secLayer := byID("secondary-cursor-layer"); secLayer.Truthy() {
+			setHTML(secLayer, "")
+		}
+	}
+}
 
-	cursors := a.engine.ActiveCursorsForFile(a.engine.ActiveFile)
+func (a *App) renderCursorsInto(file, layerID, scrollID string) {
+	layer := byID(layerID)
+	if !layer.Truthy() {
+		return
+	}
+	cursors := a.engine.ActiveCursorsForFile(file)
 	if len(cursors) == 0 {
 		setHTML(layer, "")
 		return
@@ -149,18 +183,17 @@ func (a *App) renderCursorsOnly() {
 		cw = 7.5
 	}
 
-	viewW := 700.0
-	if scrollEl := byID("editor-scroll"); scrollEl.Truthy() {
+	viewW := 600.0
+	if scrollEl := byID(scrollID); scrollEl.Truthy() {
 		if w := scrollEl.Get("clientWidth").Float(); w > 120 {
 			viewW = w - 90.0
 		}
 	}
 
-	lines, _ := a.engine.GetFileLines(a.engine.ActiveFile)
+	lines, _ := a.engine.GetFileLines(file)
 
 	var b strings.Builder
 	for _, c := range cursors {
-		// Render highlight-and-drag or paste selection block behind the caret when active.
 		if c.Selection != nil && c.Selection.StartLine > 0 && c.Selection.EndLine >= c.Selection.StartLine {
 			selTop := float64(c.Selection.StartLine-1) * codeLineHeightPx
 			lineSpan := c.Selection.EndLine - c.Selection.StartLine + 1
@@ -224,14 +257,13 @@ func (a *App) renderCursorsOnly() {
 	}
 	setHTML(layer, b.String())
 
-	// Auto-scroll editor smoothly to follow primary active cursor when playing.
 	if a.engine.FollowCursor && a.engine.Playing && len(cursors) > 0 {
-		a.ensureCursorVisible(cursors[0])
+		a.ensureCursorVisible(cursors[0], scrollID)
 	}
 }
 
-func (a *App) ensureCursorVisible(c *replay.CursorState) {
-	scrollEl := byID("editor-scroll")
+func (a *App) ensureCursorVisible(c *replay.CursorState, scrollID string) {
+	scrollEl := byID(scrollID)
 	if !scrollEl.Truthy() {
 		return
 	}

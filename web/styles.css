@@ -766,15 +766,19 @@ button {
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  animation: pulse 1.2s ease-in-out infinite;
+  opacity: 0.9;
 }
 
-@keyframes pulse {
-  0%, 100% { transform: scale(0.9); opacity: 0.7; }
-  50% { transform: scale(1.3); opacity: 1; }
+/* ==================== CODE EDITOR SPLIT & PANES ==================== */
+.editor-split {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg-code);
 }
 
-/* ==================== CODE EDITOR PANE ==================== */
 .editor-pane {
   flex: 1 1 auto;
   min-width: 0;
@@ -782,6 +786,26 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.editor-col {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+#secondary-pane {
+  display: none;
+  border-left: 1px solid var(--border-strong);
+}
+
+.editor-split.split-active #secondary-pane {
+  display: flex;
+}
+
+.split-close-btn {
+  padding: 2px 9px;
+  font-size: 11px;
+  flex-shrink: 0;
 }
 
 .editor-header {
@@ -958,18 +982,11 @@ button {
 .sim-selection.sel-delete {
   border-color: rgba(255, 69, 58, 0.55);
   background: rgba(255, 69, 58, 0.18);
-  animation: selPulse 0.65s ease-in-out infinite alternate;
 }
 
 .sim-selection.sel-paste {
   border-color: rgba(50, 215, 75, 0.55);
   background: rgba(50, 215, 75, 0.16);
-  animation: selPulse 0.55s ease-in-out infinite alternate;
-}
-
-@keyframes selPulse {
-  from { opacity: 0.72; }
-  to { opacity: 1; }
 }
 
 .meta-tag {
@@ -1011,7 +1028,6 @@ button {
   height: 21px;
   border-radius: 2px;
   position: relative;
-  animation: caretBlink 1.1s ease-in-out infinite;
 }
 
 .sim-caret-glow {
@@ -1049,11 +1065,6 @@ button {
   opacity: 0.85;
   font-weight: 500;
   font-size: 10px;
-}
-
-@keyframes caretBlink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.72; }
 }
 
 /* Syntax Token Colors */
@@ -1792,4 +1803,5 @@ button {
   .preview-body { grid-template-columns: 1fr; }
   .preview-sidebar { display: none; }
   .home-nav-links { display: none; }
+  .editor-split.split-active #secondary-pane { display: none; }
 }
