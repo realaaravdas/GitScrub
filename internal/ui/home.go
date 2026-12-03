@@ -177,7 +177,7 @@ func (a *App) renderHome() {
 
 		<footer class="home-footer">
 			<span>GitScrub · Coded 100%% in Go WebAssembly</span>
-			<span>Serverless · Cloudflare Pages Ready</span>
+			<span>Created by Aarav Das</span>
 		</footer>
 	</div>`,
 		html.EscapeString(themeLabel),
