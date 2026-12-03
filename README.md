@@ -45,3 +45,7 @@ GitScrub builds into a completely static `dist/` directory with `_headers` confi
    - **Build command**: `bash build.sh`
    - **Build output directory**: `dist`
 4. Deploy! Cloudflare Pages includes Go in its build image; if you want to pin a specific Go version, set `GO_VERSION` in Cloudflare Pages environment variables.
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
