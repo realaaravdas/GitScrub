@@ -7,8 +7,12 @@ Write-Host "Building Go WebAssembly binary..." -ForegroundColor Cyan
 $env:GOOS = "js"
 $env:GOARCH = "wasm"
 go build -ldflags="-s -w" -o (Join-Path $distDir "app.wasm") ./cmd/gitscrub
+$buildExit = $LASTEXITCODE
 Remove-Item Env:GOOS -ErrorAction SilentlyContinue
 Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
+if ($buildExit -ne 0) {
+    throw "go build failed with exit code $buildExit"
+}
 
 $goroot = (go env GOROOT).Trim()
 $wasmExecLib = Join-Path $goroot "lib\wasm\wasm_exec.js"

@@ -17,7 +17,8 @@ import (
 type viewKind uint8
 
 const (
-	viewLanding viewKind = iota
+	viewHome viewKind = iota
+	viewLanding
 	viewWorkspace
 )
 
@@ -52,7 +53,7 @@ type App struct {
 // NewApp creates and mounts the GitScrub application.
 func NewApp() *App {
 	a := &App{
-		view:                 viewLanding,
+		view:                 viewHome,
 		token:                getStorage("gitscrub-token", ""),
 		maxCommits:           15,
 		expandedDirs:         make(map[string]bool),
@@ -65,10 +66,10 @@ func NewApp() *App {
 	return a
 }
 
-// Mount attaches global delegated event listeners, starts the animation loop, and renders the landing view.
+// Mount attaches global delegated event listeners, starts the animation loop, and renders the initial landing page.
 func (a *App) Mount() {
 	a.attachGlobalDelegation()
-	a.renderLanding()
+	a.renderHome()
 	a.startAnimationLoop()
 }
 
@@ -187,12 +188,24 @@ func (a *App) handleAction(action string, el js.Value) {
 	switch action {
 	case "toggle-theme":
 		toggleTheme()
-		if a.view == viewLanding {
+		switch a.view {
+		case viewHome:
+			a.renderHome()
+		case viewLanding:
 			a.renderLanding()
-		} else {
+		default:
 			a.updateTopbarState()
 			a.renderWaterfallCanvas()
 		}
+	case "open-app":
+		a.view = viewLanding
+		a.renderLanding()
+	case "go-home":
+		if a.engine != nil {
+			a.engine.Playing = false
+		}
+		a.view = viewHome
+		a.renderHome()
 	case "toggle-advanced":
 		a.syncLandingInputs()
 		a.showLandingAdvanced = !a.showLandingAdvanced

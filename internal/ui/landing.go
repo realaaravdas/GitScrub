@@ -79,6 +79,7 @@ func (a *App) renderLanding() {
 	markup := fmt.Sprintf(`
 	<div class="landing">
 		<div class="landing-top-actions">
+			<button class="btn-pill" data-action="go-home">← Overview</button>
 			<button class="btn-pill" data-action="toggle-theme">%s</button>
 		</div>
 		<div class="landing-card">
