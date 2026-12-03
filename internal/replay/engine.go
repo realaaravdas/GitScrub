@@ -816,6 +816,7 @@ func (e *Engine) applyOp(op diff.EditOp, highlight bool, allowInstantSwitch bool
 			lines[idx] = op.Text
 		} else {
 			if idx >= len(lines) {
+				idx = len(lines)
 				lines = append(lines, op.Text)
 			} else {
 				lines[idx] += op.Text
@@ -826,7 +827,9 @@ func (e *Engine) applyOp(op diff.EditOp, highlight bool, allowInstantSwitch bool
 			e.setLineHighlight(op.File, idx+1, HighlightInsert)
 		}
 		cur.TargetLine = idx + 1
-		cur.TargetCol = utf8.RuneCountInString(lines[idx])
+		if idx >= 0 && idx < len(lines) {
+			cur.TargetCol = utf8.RuneCountInString(lines[idx])
+		}
 	}
 }
 

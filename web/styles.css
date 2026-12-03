@@ -453,6 +453,163 @@ button {
   gap: 8px;
 }
 
+/* Apple-style Morphing Liquid-Orb Loader Card */
+.loading-card {
+  width: 100%;
+  padding: 18px 20px;
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  text-align: left;
+}
+
+.loading-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.morph-orb-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.morph-orb {
+  width: 42px;
+  height: 42px;
+  background: conic-gradient(from 0deg, #007aff, #af52de, #30b0c7, #34c759, #007aff);
+  border-radius: 42% 58% 63% 37% / 45% 42% 58% 55%;
+  filter: blur(0.4px);
+  box-shadow: 0 0 22px rgba(0, 122, 255, 0.35), 0 0 12px rgba(175, 82, 222, 0.25);
+  animation: orbMorph 5.5s ease-in-out infinite, orbRotate 7s linear infinite;
+}
+
+.morph-orb-core {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.15));
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  animation: orbCoreFloat 3.6s ease-in-out infinite;
+}
+
+@keyframes orbMorph {
+  0%, 100% { border-radius: 42% 58% 63% 37% / 45% 42% 58% 55%; }
+  33% { border-radius: 62% 38% 46% 54% / 58% 36% 64% 42%; }
+  66% { border-radius: 36% 64% 52% 48% / 40% 60% 40% 60%; }
+}
+
+@keyframes orbRotate {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes orbCoreFloat {
+  0%, 100% { transform: scale(0.92); }
+  50% { transform: scale(1.08); }
+}
+
+.loading-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.loading-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.load-pct {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.load-cancel-btn {
+  padding: 3px 10px;
+  font-size: 11px;
+}
+
+.loading-detail {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.load-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.load-stage-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-hairline);
+}
+
+.load-stage-pill.done {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: rgba(50, 215, 75, 0.25);
+}
+
+.load-stage-pill.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: rgba(10, 132, 255, 0.32);
+}
+
+.load-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.load-metric-chip {
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.load-metric-chip strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 .progress-track {
   width: 100%;
   height: 5px;

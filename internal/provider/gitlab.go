@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -59,17 +60,33 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		maxCommits = 40
 	}
 
-	report := func(stage, detail string, done, total int) {
+	var progMu sync.Mutex
+	curProg := LoadProgress{Stage: "Repo", StageIndex: 1, Detail: "Connecting to GitLab API…", Total: 1}
+	emit := func() {
 		if onProgress != nil {
-			onProgress(LoadProgress{Stage: stage, Detail: detail, Done: done, Total: total})
+			progMu.Lock()
+			snap := curProg
+			progMu.Unlock()
+			onProgress(snap)
 		}
 	}
+	setStage := func(idx int, stage, detail string, done, total int) {
+		progMu.Lock()
+		curProg.StageIndex = idx
+		curProg.Stage = stage
+		curProg.Detail = detail
+		curProg.Done = done
+		curProg.Total = total
+		progMu.Unlock()
+		emit()
+	}
 
-	client := &http.Client{Timeout: 25 * time.Second}
+	client := &http.Client{Timeout: 20 * time.Second}
+	rawClient := &http.Client{Timeout: 8 * time.Second}
 	projectID := url.PathEscape(ref.Owner + "/" + ref.Repo)
 	apiBase := fmt.Sprintf("https://%s/api/v4/projects/%s", ref.Host, projectID)
 
-	report("Metadata", "Connecting to GitLab API...", 0, 4)
+	setStage(1, "Repo", "Resolving "+ref.DisplayName()+" metadata…", 0, 1)
 	var meta glProjectResp
 	if err := fetchGitLabJSON(ctx, client, apiBase, token, &meta); err != nil {
 		return nil, err
@@ -83,7 +100,7 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		}
 	}
 
-	report("Commits", fmt.Sprintf("Fetching last %d commits on %s...", maxCommits, branch), 1, 4)
+	setStage(2, "Commits", fmt.Sprintf("Fetching last %d commits on %s…", maxCommits, branch), 0, 2)
 	commitsURL := fmt.Sprintf("%s/repository/commits?ref_name=%s&per_page=%d", apiBase, url.QueryEscape(branch), maxCommits)
 	var glCommits []glCommitResp
 	if err := fetchGitLabJSON(ctx, client, commitsURL, token, &glCommits); err != nil {
@@ -93,26 +110,41 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		return nil, fmt.Errorf("no commits found on branch %q", branch)
 	}
 	latestSHA := glCommits[0].ID
+	progMu.Lock()
+	curProg.CommitsLoaded = len(glCommits)
+	progMu.Unlock()
 
-	report("Tree", "Loading repository file tree...", 2, 4)
-	treeURL := fmt.Sprintf("%s/repository/tree?ref=%s&recursive=true&per_page=100", apiBase, url.QueryEscape(latestSHA))
-	var glTree []glTreeItem
-	if err := fetchGitLabJSON(ctx, client, treeURL, token, &glTree); err != nil {
-		return nil, err
-	}
-
+	setStage(2, "Commits", fmt.Sprintf("Indexing file tree at %s…", glCommits[0].ShortID), 1, 2)
 	var allFiles []string
 	sizes := make(map[string]int)
-	for _, item := range glTree {
-		if item.Type == "blob" {
-			allFiles = append(allFiles, item.Path)
-			sizes[item.Path] = 1
+	for page := 1; page <= 6; page++ {
+		treeURL := fmt.Sprintf("%s/repository/tree?ref=%s&recursive=true&per_page=100&page=%d", apiBase, url.QueryEscape(latestSHA), page)
+		var glTree []glTreeItem
+		if err := fetchGitLabJSON(ctx, client, treeURL, token, &glTree); err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		for _, item := range glTree {
+			if item.Type == "blob" {
+				if _, seen := sizes[item.Path]; !seen {
+					allFiles = append(allFiles, item.Path)
+					sizes[item.Path] = 1
+				}
+			}
+		}
+		if len(glTree) < 100 {
+			break
 		}
 	}
+	progMu.Lock()
+	curProg.FilesFound = len(allFiles)
+	progMu.Unlock()
 
 	branches := []string{branch}
 	var glBranches []glBranchResp
-	if err := fetchGitLabJSON(ctx, client, fmt.Sprintf("%s/repository/branches?per_page=30", apiBase), token, &glBranches); err == nil && len(glBranches) > 0 {
+	if err := fetchGitLabJSON(ctx, rawClient, fmt.Sprintf("%s/repository/branches?per_page=30", apiBase), token, &glBranches); err == nil && len(glBranches) > 0 {
 		branches = make([]string, 0, len(glBranches)+1)
 		seen := make(map[string]bool)
 		branches = append(branches, branch)
@@ -125,11 +157,11 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		}
 	}
 
+	setStage(3, "Diffs", fmt.Sprintf("Fetching %d commit diffs…", len(glCommits)), 0, len(glCommits))
 	diffsByIdx := make([][]glDiffResp, len(glCommits))
 	var firstErr error
 	var errMu sync.Mutex
 	var doneCount int
-	var countMu sync.Mutex
 
 	jobs := make(chan int, len(glCommits))
 	for i := range glCommits {
@@ -138,7 +170,7 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 	close(jobs)
 
 	var wg sync.WaitGroup
-	workers := 4
+	workers := 6
 	if len(glCommits) < workers {
 		workers = len(glCommits)
 	}
@@ -147,6 +179,9 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
 				sha := glCommits[idx].ID
 				var diffs []glDiffResp
 				err := fetchGitLabJSON(ctx, client, fmt.Sprintf("%s/repository/commits/%s/diff", apiBase, sha), token, &diffs)
@@ -159,22 +194,25 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 					continue
 				}
 				diffsByIdx[idx] = diffs
-				countMu.Lock()
+				progMu.Lock()
 				doneCount++
 				cur := doneCount
-				countMu.Unlock()
-				report("Diffs", fmt.Sprintf("Fetched commit %d of %d (%s)", cur, len(glCommits), glCommits[idx].ShortID), cur, len(glCommits))
+				progMu.Unlock()
+				setStage(3, "Diffs", fmt.Sprintf("Parsed commit %d/%d · %s", cur, len(glCommits), glCommits[idx].ShortID), cur, len(glCommits))
+				time.Sleep(time.Millisecond)
 			}
 		}()
 	}
 	wg.Wait()
 
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if firstErr != nil {
 		return nil, firstErr
 	}
 
 	commits := make([]Commit, 0, len(glCommits))
-	touchedFiles := make(map[string]bool)
 	for i := len(glCommits) - 1; i >= 0; i-- {
 		gc := glCommits[i]
 		coAuthors, isRebase := ParseCommitTrailers(gc.Message)
@@ -216,39 +254,92 @@ func FetchGitLabRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 				Extension: ext,
 				Category:  cat,
 			})
-			touchedFiles[d.NewPath] = true
 		}
 		commits = append(commits, c)
 	}
 
-	finalFiles := make(map[string]string)
-	var ffMu sync.Mutex
-	rawJobs := make(chan string, len(touchedFiles))
-	for p := range touchedFiles {
-		if _, ok := sizes[p]; ok {
-			rawJobs <- p
-		}
-	}
-	close(rawJobs)
-
-	var rawWg sync.WaitGroup
-	for w := 0; w < 6; w++ {
-		rawWg.Add(1)
-		go func() {
-			defer rawWg.Done()
-			for p := range rawJobs {
-				content, err := FetchGitLabRawFile(ctx, ref, latestSHA, p)
-				if err == nil {
-					ffMu.Lock()
-					finalFiles[p] = content
-					ffMu.Unlock()
+	// Ensure any non-deleted file touched in the commit window is known to sizes/allFiles even if > 600 tree nodes.
+	deletedAtEnd := make(map[string]bool)
+	for _, c := range commits {
+		for _, fc := range c.Files {
+			if fc.Status == StatusDeleted {
+				deletedAtEnd[fc.Path] = true
+			} else {
+				delete(deletedAtEnd, fc.Path)
+				if _, ok := sizes[fc.Path]; !ok {
+					sizes[fc.Path] = 1
+					allFiles = append(allFiles, fc.Path)
 				}
 			}
-		}()
+		}
 	}
-	rawWg.Wait()
+	_ = deletedAtEnd
 
+	snapshotList := SelectSnapshotCandidates(commits, sizes, 40)
+	finalFiles := make(map[string]string, len(snapshotList))
+	var ffMu sync.Mutex
+
+	if len(snapshotList) > 0 {
+		progMu.Lock()
+		curProg.SnapshotsTotal = len(snapshotList)
+		curProg.SnapshotsDone = 0
+		progMu.Unlock()
+		setStage(4, "Snapshots", fmt.Sprintf("Fetching 0/%d modified file snapshots…", len(snapshotList)), 0, len(snapshotList))
+
+		snapCtx, snapCancel := context.WithTimeout(ctx, 12*time.Second)
+		rawJobs := make(chan string, len(snapshotList))
+		for _, p := range snapshotList {
+			rawJobs <- p
+		}
+		close(rawJobs)
+
+		snapWorkers := 10
+		if len(snapshotList) < snapWorkers {
+			snapWorkers = len(snapshotList)
+		}
+		var snapDone int
+		var rawWg sync.WaitGroup
+		for w := 0; w < snapWorkers; w++ {
+			rawWg.Add(1)
+			go func() {
+				defer rawWg.Done()
+				for p := range rawJobs {
+					if snapCtx.Err() != nil {
+						return
+					}
+					content, err := FetchGitLabRawFile(snapCtx, ref, latestSHA, p)
+					if err == nil {
+						ffMu.Lock()
+						finalFiles[p] = content
+						ffMu.Unlock()
+					}
+					progMu.Lock()
+					snapDone++
+					curDone := snapDone
+					curProg.SnapshotsDone = curDone
+					if err == nil {
+						curProg.BytesLoaded += int64(len(content))
+					}
+					progMu.Unlock()
+					setStage(4, "Snapshots", fmt.Sprintf("Snapshot %d/%d · %s", curDone, len(snapshotList), filepath.Base(p)), curDone, len(snapshotList))
+					time.Sleep(time.Millisecond)
+				}
+			}()
+		}
+		rawWg.Wait()
+		snapCancel()
+	} else {
+		setStage(4, "Snapshots", "All changes self-contained in diffs (0 fetches needed)", 1, 1)
+	}
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	setStage(5, "Timeline", "Reconstructing file states & compiling cursors…", 0, 1)
+	time.Sleep(time.Millisecond)
 	initialFiles := reconstructInitialFiles(commits, finalFiles)
+	setStage(5, "Timeline", "Launching workspace…", 1, 1)
 	ref.Branch = branch
 	name := meta.PathWithNamespace
 	if name == "" {

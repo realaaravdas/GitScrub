@@ -51,25 +51,7 @@ func (a *App) renderLanding() {
 
 	statusHTML := ""
 	if a.loading {
-		pct := 12
-		if a.progress.Total > 0 {
-			pct = 15 + (a.progress.Done*80)/a.progress.Total
-			if pct > 98 {
-				pct = 98
-			}
-		}
-		statusHTML = fmt.Sprintf(`
-		<div class="status-banner loading">
-			<div style="display:flex;justify-content:space-between;align-items:center;">
-				<strong>%s</strong>
-				<span style="color:var(--text-secondary);font-size:12px;">%s</span>
-			</div>
-			<div class="progress-track"><div class="progress-fill" style="width:%d%%"></div></div>
-		</div>`,
-			html.EscapeString(a.progress.Stage),
-			html.EscapeString(a.progress.Detail),
-			pct,
-		)
+		statusHTML = renderLoadingCardHTML(a.progress)
 	} else if a.loadError != "" {
 		statusHTML = fmt.Sprintf(`<div class="status-banner error">%s</div>`, html.EscapeString(a.loadError))
 	}
@@ -195,9 +177,148 @@ func (a *App) syncLandingInputs() {
 
 func (a *App) updateLoadingStatus(p provider.LoadProgress) {
 	a.progress = p
-	if a.view == viewLanding {
-		a.renderLanding()
+	if a.view != viewLanding {
+		return
 	}
+	card := byID("loading-card")
+	if !card.Truthy() {
+		a.renderLanding()
+		return
+	}
+	pct := computeOverallPct(p)
+	if el := byID("load-stage"); el.Truthy() {
+		setText(el, p.Stage)
+	}
+	if el := byID("load-pct"); el.Truthy() {
+		setText(el, fmt.Sprintf("%d%%", pct))
+	}
+	if el := byID("load-detail"); el.Truthy() {
+		setText(el, p.Detail)
+	}
+	if el := byID("load-fill"); el.Truthy() {
+		el.Get("style").Set("width", fmt.Sprintf("%d%%", pct))
+	}
+	if el := byID("load-stages"); el.Truthy() {
+		setHTML(el, renderStagePillsHTML(p.StageIndex))
+	}
+	if el := byID("load-metrics"); el.Truthy() {
+		setHTML(el, renderLoadMetricsHTML(p))
+	}
+}
+
+func computeOverallPct(p provider.LoadProgress) int {
+	sub := 0.0
+	if p.Total > 0 {
+		sub = float64(p.Done) / float64(p.Total)
+		if sub < 0 {
+			sub = 0
+		}
+		if sub > 1 {
+			sub = 1
+		}
+	}
+	var pct float64
+	switch p.StageIndex {
+	case 1:
+		pct = 6 + sub*12
+	case 2:
+		pct = 18 + sub*17
+	case 3:
+		pct = 35 + sub*33
+	case 4:
+		pct = 68 + sub*24
+	case 5:
+		pct = 92 + sub*7
+	default:
+		pct = 10 + sub*85
+	}
+	if pct < 5 {
+		pct = 5
+	}
+	if pct > 99 {
+		pct = 99
+	}
+	return int(pct)
+}
+
+func renderStagePillsHTML(activeIdx int) string {
+	stages := []struct {
+		idx   int
+		label string
+	}{
+		{1, "Repo"},
+		{2, "Commits & Tree"},
+		{3, "Diffs"},
+		{4, "Snapshots"},
+		{5, "Timeline"},
+	}
+	var b strings.Builder
+	for _, s := range stages {
+		cls := "load-stage-pill"
+		if s.idx < activeIdx {
+			cls += " done"
+		} else if s.idx == activeIdx {
+			cls += " active"
+		}
+		fmt.Fprintf(&b, `<span class="%s">%s</span>`, cls, s.label)
+	}
+	return b.String()
+}
+
+func renderLoadMetricsHTML(p provider.LoadProgress) string {
+	kb := float64(p.BytesLoaded) / 1024.0
+	snapStr := "—"
+	if p.SnapshotsTotal > 0 {
+		snapStr = fmt.Sprintf("%d/%d", p.SnapshotsDone, p.SnapshotsTotal)
+	}
+	filesStr := "—"
+	if p.FilesFound > 0 {
+		filesStr = fmt.Sprintf("%d", p.FilesFound)
+	}
+	commitsStr := "—"
+	if p.CommitsLoaded > 0 {
+		commitsStr = fmt.Sprintf("%d", p.CommitsLoaded)
+	}
+	return fmt.Sprintf(
+		`<span class="load-metric-chip"><span>Files</span><strong class="mono">%s</strong></span>`+
+			`<span class="load-metric-chip"><span>Commits</span><strong class="mono">%s</strong></span>`+
+			`<span class="load-metric-chip"><span>Snapshots</span><strong class="mono">%s</strong></span>`+
+			`<span class="load-metric-chip"><span>Data</span><strong class="mono">%.0f KB</strong></span>`,
+		filesStr, commitsStr, snapStr, kb,
+	)
+}
+
+func renderLoadingCardHTML(p provider.LoadProgress) string {
+	pct := computeOverallPct(p)
+	return fmt.Sprintf(`
+	<div id="loading-card" class="loading-card">
+		<div class="loading-head">
+			<div class="morph-orb-wrap" aria-hidden="true">
+				<div class="morph-orb"></div>
+				<div class="morph-orb-core"></div>
+			</div>
+			<div class="loading-copy">
+				<div class="loading-title-row">
+					<div style="display:flex;align-items:center;gap:8px;">
+						<strong id="load-stage">%s</strong>
+						<span id="load-pct" class="mono load-pct">%d%%</span>
+					</div>
+					<button type="button" class="btn-pill load-cancel-btn" data-action="cancel-load">Cancel</button>
+				</div>
+				<div id="load-detail" class="loading-detail">%s</div>
+			</div>
+		</div>
+		<div id="load-stages" class="load-stages">%s</div>
+		<div class="progress-track"><div id="load-fill" class="progress-fill" style="width:%d%%"></div></div>
+		<div id="load-metrics" class="load-metrics">%s</div>
+	</div>`,
+		html.EscapeString(p.Stage),
+		pct,
+		html.EscapeString(p.Detail),
+		renderStagePillsHTML(p.StageIndex),
+		pct,
+		renderLoadMetricsHTML(p),
+	)
 }
 
 func selectedIf(cond bool) string {

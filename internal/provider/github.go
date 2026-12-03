@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -81,18 +82,38 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		maxCommits = 40
 	}
 
-	report := func(stage, detail string, done, total int) {
+	var progMu sync.Mutex
+	curProg := LoadProgress{Stage: "Repo", StageIndex: 1, Detail: "Connecting to GitHub API...", Total: 1}
+	emit := func() {
 		if onProgress != nil {
-			onProgress(LoadProgress{Stage: stage, Detail: detail, Done: done, Total: total})
+			progMu.Lock()
+			snap := curProg
+			progMu.Unlock()
+			onProgress(snap)
 		}
 	}
+	setStage := func(idx int, stage, detail string, done, total int) {
+		progMu.Lock()
+		curProg.StageIndex = idx
+		curProg.Stage = stage
+		curProg.Detail = detail
+		curProg.Done = done
+		curProg.Total = total
+		progMu.Unlock()
+		emit()
+	}
 
-	client := &http.Client{Timeout: 25 * time.Second}
+	client := &http.Client{Timeout: 20 * time.Second}
+	rawClient := &http.Client{Timeout: 8 * time.Second}
 	apiBase := fmt.Sprintf("https://api.github.com/repos/%s/%s", url.PathEscape(ref.Owner), url.PathEscape(ref.Repo))
 
-	report("Metadata", "Connecting to GitHub API...", 0, 4)
+	setStage(1, "Repo", "Resolving "+ref.DisplayName()+" metadata…", 0, 1)
 	var meta ghRepoResp
-	if err := fetchJSON(ctx, client, apiBase, token, &meta); err != nil {
+	if err := fetchJSONWithBytes(ctx, client, apiBase, token, &meta, func(n int64) {
+		progMu.Lock()
+		curProg.BytesLoaded += n
+		progMu.Unlock()
+	}); err != nil {
 		return nil, err
 	}
 
@@ -104,10 +125,14 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		}
 	}
 
-	report("Commits", fmt.Sprintf("Fetching last %d commits on %s...", maxCommits, branch), 1, 4)
+	setStage(2, "Commits", fmt.Sprintf("Fetching last %d commits on %s…", maxCommits, branch), 0, 2)
 	commitsURL := fmt.Sprintf("%s/commits?sha=%s&per_page=%d", apiBase, url.QueryEscape(branch), maxCommits)
 	var listItems []ghCommitListItem
-	if err := fetchJSON(ctx, client, commitsURL, token, &listItems); err != nil {
+	if err := fetchJSONWithBytes(ctx, client, commitsURL, token, &listItems, func(n int64) {
+		progMu.Lock()
+		curProg.BytesLoaded += n
+		progMu.Unlock()
+	}); err != nil {
 		return nil, err
 	}
 	if len(listItems) == 0 {
@@ -116,10 +141,18 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 
 	latestSHA := listItems[0].SHA
 
-	report("Tree", "Loading repository file tree...", 2, 4)
+	progMu.Lock()
+	curProg.CommitsLoaded = len(listItems)
+	progMu.Unlock()
+	setStage(2, "Commits", fmt.Sprintf("Indexing file tree at %s…", latestSHA[:7]), 1, 2)
+
 	treeURL := fmt.Sprintf("%s/git/trees/%s?recursive=1", apiBase, url.PathEscape(latestSHA))
 	var treeResp ghTreeResp
-	if err := fetchJSON(ctx, client, treeURL, token, &treeResp); err != nil {
+	if err := fetchJSONWithBytes(ctx, client, treeURL, token, &treeResp, func(n int64) {
+		progMu.Lock()
+		curProg.BytesLoaded += n
+		progMu.Unlock()
+	}); err != nil {
 		return nil, err
 	}
 
@@ -132,28 +165,43 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		}
 	}
 
-	// Fetch branch list (non-fatal if rate-limited).
-	branches := []string{branch}
-	var ghBranches []ghBranchResp
-	if err := fetchJSON(ctx, client, fmt.Sprintf("%s/branches?per_page=30", apiBase), token, &ghBranches); err == nil && len(ghBranches) > 0 {
-		branches = make([]string, 0, len(ghBranches)+1)
-		seen := make(map[string]bool)
-		branches = append(branches, branch)
-		seen[branch] = true
-		for _, b := range ghBranches {
-			if b.Name != "" && !seen[b.Name] {
-				seen[b.Name] = true
-				branches = append(branches, b.Name)
-			}
-		}
-	}
+	progMu.Lock()
+	curProg.FilesFound = len(allFiles)
+	progMu.Unlock()
 
-	// Fetch individual commit patches concurrently (capped at 4 workers).
+	// Fetch branch list concurrently with a short timeout (non-fatal).
+	branches := []string{branch}
+	var branchesMu sync.Mutex
+	var branchWg sync.WaitGroup
+	branchWg.Add(1)
+	go func() {
+		defer branchWg.Done()
+		bCtx, bCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer bCancel()
+		var ghBranches []ghBranchResp
+		if err := fetchJSONWithBytes(bCtx, rawClient, fmt.Sprintf("%s/branches?per_page=30", apiBase), token, &ghBranches, nil); err == nil && len(ghBranches) > 0 {
+			out := make([]string, 0, len(ghBranches)+1)
+			seen := make(map[string]bool)
+			out = append(out, branch)
+			seen[branch] = true
+			for _, b := range ghBranches {
+				if b.Name != "" && !seen[b.Name] {
+					seen[b.Name] = true
+					out = append(out, b.Name)
+				}
+			}
+			branchesMu.Lock()
+			branches = out
+			branchesMu.Unlock()
+		}
+	}()
+
+	// Fetch individual commit patches concurrently (6 workers).
+	setStage(3, "Diffs", fmt.Sprintf("Fetching %d commit diffs…", len(listItems)), 0, len(listItems))
 	details := make([]ghCommitDetail, len(listItems))
 	var firstErr error
 	var errMu sync.Mutex
 	var doneCount int
-	var countMu sync.Mutex
 
 	jobs := make(chan int, len(listItems))
 	for i := range listItems {
@@ -162,7 +210,7 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 	close(jobs)
 
 	var wg sync.WaitGroup
-	workers := 4
+	workers := 6
 	if len(listItems) < workers {
 		workers = len(listItems)
 	}
@@ -171,9 +219,16 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
 				sha := listItems[idx].SHA
 				var d ghCommitDetail
-				err := fetchJSON(ctx, client, fmt.Sprintf("%s/commits/%s", apiBase, sha), token, &d)
+				err := fetchJSONWithBytes(ctx, client, fmt.Sprintf("%s/commits/%s", apiBase, sha), token, &d, func(n int64) {
+					progMu.Lock()
+					curProg.BytesLoaded += n
+					progMu.Unlock()
+				})
 				if err != nil {
 					errMu.Lock()
 					if firstErr == nil {
@@ -184,23 +239,27 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 				}
 				details[idx] = d
 
-				countMu.Lock()
+				progMu.Lock()
 				doneCount++
 				cur := doneCount
-				countMu.Unlock()
-				report("Diffs", fmt.Sprintf("Fetched commit %d of %d (%s)", cur, len(listItems), sha[:7]), cur, len(listItems))
+				progMu.Unlock()
+				setStage(3, "Diffs", fmt.Sprintf("Parsed commit %d/%d · %s", cur, len(listItems), sha[:7]), cur, len(listItems))
+				time.Sleep(time.Millisecond)
 			}
 		}()
 	}
 	wg.Wait()
+	branchWg.Wait()
 
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if firstErr != nil {
 		return nil, firstErr
 	}
 
 	// GitHub returns commits newest -> oldest; reverse to oldest -> newest for chronological replay.
 	commits := make([]Commit, 0, len(details))
-	touchedFiles := make(map[string]bool)
 	for i := len(details) - 1; i >= 0; i-- {
 		d := details[i]
 		if d.SHA == "" {
@@ -248,47 +307,77 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 				Extension: ext,
 				Category:  cat,
 			})
-			if sizes[f.Filename] > 0 && sizes[f.Filename] < 256*1024 {
-				touchedFiles[f.Filename] = true
-			} else if _, inTree := sizes[f.Filename]; !inTree {
-				// File might have been deleted before latestSHA, still track it for replay.
-				touchedFiles[f.Filename] = true
-			}
 		}
 		commits = append(commits, c)
 	}
 
-	// Fetch final raw contents for touched files that still exist in latestSHA (zero API rate limit cost).
-	finalFiles := make(map[string]string)
+	// Only fetch HEAD raw snapshots for modified/renamed patched files (skip newly-added/binary files),
+	// capped at 40 files and bounded by a hard 12-second phase timeout so loading can never hang.
+	snapshotList := SelectSnapshotCandidates(commits, sizes, 40)
+	finalFiles := make(map[string]string, len(snapshotList))
 	var ffMu sync.Mutex
-	rawJobs := make(chan string, len(touchedFiles))
-	for p := range touchedFiles {
-		if _, existsAtHead := sizes[p]; existsAtHead {
+
+	if len(snapshotList) > 0 {
+		progMu.Lock()
+		curProg.SnapshotsTotal = len(snapshotList)
+		curProg.SnapshotsDone = 0
+		progMu.Unlock()
+		setStage(4, "Snapshots", fmt.Sprintf("Fetching 0/%d modified file snapshots…", len(snapshotList)), 0, len(snapshotList))
+
+		snapCtx, snapCancel := context.WithTimeout(ctx, 12*time.Second)
+		rawJobs := make(chan string, len(snapshotList))
+		for _, p := range snapshotList {
 			rawJobs <- p
 		}
-	}
-	close(rawJobs)
+		close(rawJobs)
 
-	report("Snapshots", "Downloading file snapshots for diff replay...", 0, len(touchedFiles))
-	var rawWg sync.WaitGroup
-	for w := 0; w < 6; w++ {
-		rawWg.Add(1)
-		go func() {
-			defer rawWg.Done()
-			for p := range rawJobs {
-				content, err := FetchGitHubRawFile(ctx, ref, latestSHA, p)
-				if err == nil {
-					ffMu.Lock()
-					finalFiles[p] = content
-					ffMu.Unlock()
+		snapWorkers := 10
+		if len(snapshotList) < snapWorkers {
+			snapWorkers = len(snapshotList)
+		}
+		var snapDone int
+		var rawWg sync.WaitGroup
+		for w := 0; w < snapWorkers; w++ {
+			rawWg.Add(1)
+			go func() {
+				defer rawWg.Done()
+				for p := range rawJobs {
+					if snapCtx.Err() != nil {
+						return
+					}
+					content, err := fetchGitHubRawWithClient(snapCtx, rawClient, ref, latestSHA, p)
+					if err == nil {
+						ffMu.Lock()
+						finalFiles[p] = content
+						ffMu.Unlock()
+					}
+					progMu.Lock()
+					snapDone++
+					curDone := snapDone
+					curProg.SnapshotsDone = curDone
+					if err == nil {
+						curProg.BytesLoaded += int64(len(content))
+					}
+					progMu.Unlock()
+					setStage(4, "Snapshots", fmt.Sprintf("Snapshot %d/%d · %s", curDone, len(snapshotList), filepath.Base(p)), curDone, len(snapshotList))
+					time.Sleep(time.Millisecond)
 				}
-			}
-		}()
+			}()
+		}
+		rawWg.Wait()
+		snapCancel()
+	} else {
+		setStage(4, "Snapshots", "All changes self-contained in diffs (0 fetches needed)", 1, 1)
 	}
-	rawWg.Wait()
 
-	// Reconstruct InitialFiles by walking backwards from FinalFiles using ReversePatch.
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	setStage(5, "Timeline", "Reconstructing file states & compiling cursors…", 0, 1)
+	time.Sleep(time.Millisecond)
 	initialFiles := reconstructInitialFiles(commits, finalFiles)
+	setStage(5, "Timeline", "Launching workspace…", 1, 1)
 
 	ref.Branch = branch
 	name := meta.FullName
@@ -316,6 +405,10 @@ func FetchGitHubRepo(ctx context.Context, ref giturl.RepoRef, maxCommits int, to
 
 // FetchGitHubRawFile fetches raw text content for a file at a commit SHA via raw.githubusercontent.com.
 func FetchGitHubRawFile(ctx context.Context, ref giturl.RepoRef, sha, filePath string) (string, error) {
+	return fetchGitHubRawWithClient(ctx, &http.Client{Timeout: 10 * time.Second}, ref, sha, filePath)
+}
+
+func fetchGitHubRawWithClient(ctx context.Context, client *http.Client, ref giturl.RepoRef, sha, filePath string) (string, error) {
 	escapedPath := escapePathSegments(filePath)
 	rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
 		url.PathEscape(ref.Owner), url.PathEscape(ref.Repo), url.PathEscape(sha), escapedPath)
@@ -324,7 +417,6 @@ func FetchGitHubRawFile(ctx context.Context, ref giturl.RepoRef, sha, filePath s
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -342,7 +434,7 @@ func FetchGitHubRawFile(ctx context.Context, ref giturl.RepoRef, sha, filePath s
 	return string(body), nil
 }
 
-func fetchJSON(ctx context.Context, client *http.Client, targetURL, token string, out any) error {
+func fetchJSONWithBytes(ctx context.Context, client *http.Client, targetURL, token string, out any, onBytes func(int64)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return err
@@ -362,16 +454,23 @@ func fetchJSON(ctx context.Context, client *http.Client, targetURL, token string
 		return fmt.Errorf("repository or branch not found (404). Make sure the repository is public")
 	}
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return fmt.Errorf("GitHub API rate limit reached (HTTP %d). Add an optional Personal Access Token in Settings or explore the Built-in Demo", resp.StatusCode)
+		return fmt.Errorf("GitHub API rate limit reached (HTTP %d). Add an optional Personal Access Token in Options or explore the Built-in Demo", resp.StatusCode)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("GitHub token rejected (401). Check your Personal Access Token in Settings")
+		return fmt.Errorf("GitHub token rejected (401). Check your Personal Access Token in Options")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
 	}
 
-	return json.NewDecoder(resp.Body).Decode(out)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if onBytes != nil {
+		onBytes(int64(len(raw)))
+	}
+	return json.Unmarshal(raw, out)
 }
 
 func normalizeStatus(s string) FileStatus {
@@ -408,6 +507,9 @@ func reconstructInitialFiles(commits []Commit, finalFiles map[string]string) map
 					cur[fc.Path] = before
 				}
 			}
+		}
+		if i%4 == 0 {
+			time.Sleep(time.Millisecond)
 		}
 	}
 	return cur

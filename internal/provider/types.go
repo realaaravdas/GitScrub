@@ -84,16 +84,69 @@ type Repository struct {
 	FinalFiles    map[string]string // File contents at LatestSHA
 }
 
-// LoadProgress reports repository fetch progress to the UI.
+// LoadProgress reports repository fetch progress and telemetry to the UI.
 type LoadProgress struct {
-	Stage  string
-	Detail string
-	Done   int
-	Total  int
+	Stage          string
+	StageIndex     int // 1=Repo, 2=Commits, 3=Diffs, 4=Snapshots, 5=Timeline
+	Detail         string
+	Done           int
+	Total          int
+	FilesFound     int
+	CommitsLoaded  int
+	SnapshotsDone  int
+	SnapshotsTotal int
+	BytesLoaded    int64
 }
 
 // ProgressFunc is an optional callback invoked during repository loading.
 type ProgressFunc func(LoadProgress)
+
+// SelectSnapshotCandidates picks the minimal set of files that actually need raw HEAD
+// snapshots for reverse-patch reconstruction (modified/renamed files with patches that
+// exist at HEAD and are under 256 KB), sorted smallest-first and capped at limit.
+func SelectSnapshotCandidates(commits []Commit, sizes map[string]int, limit int) []string {
+	if limit <= 0 {
+		limit = 40
+	}
+	firstStatus := make(map[string]FileStatus)
+	hasPatch := make(map[string]bool)
+
+	for _, c := range commits {
+		for _, fc := range c.Files {
+			if _, seen := firstStatus[fc.Path]; !seen {
+				firstStatus[fc.Path] = fc.Status
+			}
+			if fc.Patch != "" {
+				hasPatch[fc.Path] = true
+			}
+		}
+	}
+
+	var candidates []string
+	for p, st := range firstStatus {
+		if st == StatusAdded || !hasPatch[p] {
+			continue
+		}
+		sz, ok := sizes[p]
+		if !ok || sz <= 0 || sz >= 256*1024 {
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		si, sj := sizes[candidates[i]], sizes[candidates[j]]
+		if si != sj {
+			return si < sj
+		}
+		return candidates[i] < candidates[j]
+	})
+
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	return candidates
+}
 
 // ClassifyFile returns the extension and DevTools waterfall category for a path.
 func ClassifyFile(path string) (string, FileCategory) {

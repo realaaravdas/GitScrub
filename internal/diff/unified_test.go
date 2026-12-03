@@ -151,3 +151,26 @@ func TestBuildEditOpsBlockSelectDeleteAndPaste(t *testing.T) {
 		t.Fatalf("block ops buffer mismatch:\ngot:\n%s\nwant:\n%s", JoinLines(buf), want)
 	}
 }
+
+func TestBuildEditOpsEmptyOrShortBaseDoesNotPanic(t *testing.T) {
+	// Reproduces missing-snapshot / deleted-file case where before is empty or shorter than patch context.
+	patch := `@@ -42,6 +42,10 @@
+ context line 1
+ context line 2
+-removed line
++added line 1
++added line 2
++added line 3
++added line 4
++added line 5
+ context line 3
+`
+	ops := BuildEditOps(0, "deleted.java", "Robot", "#007AFF", "", patch)
+	if len(ops) == 0 {
+		t.Fatal("expected edit ops even with empty base")
+	}
+	ops2 := BuildEditOps(1, "short.java", "Robot", "#007AFF", "only one line\n", patch)
+	if len(ops2) == 0 {
+		t.Fatal("expected edit ops even with short base")
+	}
+}

@@ -383,13 +383,35 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 			dl := h.Lines[li]
 			switch dl.Kind {
 			case LineContext:
-				idx++
+				if idx < len(buf) {
+					idx++
+				} else {
+					buf = append(buf, dl.Text)
+					ops = append(ops, EditOp{
+						CommitIdx: commitIdx,
+						File:      file,
+						Author:    author,
+						Color:     color,
+						Kind:      OpInsert,
+						Line:      idx + 1,
+						Col:       0,
+						Text:      dl.Text,
+						IsNewLine: true,
+					})
+					idx++
+				}
 				li++
 
 			case LineDelete:
 				runEnd := li + 1
 				for runEnd < len(h.Lines) && h.Lines[runEnd].Kind == LineDelete {
 					runEnd++
+				}
+				if idx < 0 {
+					idx = 0
+				}
+				if idx > len(buf) {
+					idx = len(buf)
 				}
 				runCount := runEnd - li
 				if idx+runCount > len(buf) {
@@ -407,7 +429,7 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 					}
 				}
 
-				if runCount >= 3 {
+				if runCount >= 3 || (len(ops) > 400 && runCount >= 1) {
 					startLine := idx + 1
 					endLine := idx + runCount
 					ops = append(ops, EditOp{
@@ -426,7 +448,10 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 					}
 					for s := 1; s <= steps; s++ {
 						curEnd := startLine + ((endLine - startLine) * s / steps)
-						endCol := utf8.RuneCountInString(buf[curEnd-1])
+						endCol := 0
+						if curEnd-1 >= 0 && curEnd-1 < len(buf) {
+							endCol = utf8.RuneCountInString(buf[curEnd-1])
+						}
 						ops = append(ops, EditOp{
 							CommitIdx:    commitIdx,
 							File:         file,
@@ -440,7 +465,10 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 							ActionLabel:  fmt.Sprintf("selecting %dL", curEnd-startLine+1),
 						})
 					}
-					lastCol := utf8.RuneCountInString(buf[endLine-1])
+					lastCol := 0
+					if endLine-1 >= 0 && endLine-1 < len(buf) {
+						lastCol = utf8.RuneCountInString(buf[endLine-1])
+					}
 					ops = append(ops,
 						EditOp{
 							CommitIdx:    commitIdx,
@@ -503,8 +531,14 @@ func BuildEditOps(commitIdx int, file, author, color, before, patch string) []Ed
 				for runEnd < len(h.Lines) && h.Lines[runEnd].Kind == LineAdd {
 					runEnd++
 				}
+				if idx < 0 {
+					idx = 0
+				}
+				if idx > len(buf) {
+					idx = len(buf)
+				}
 				runCount := runEnd - li
-				if runCount >= 5 {
+				if runCount >= 5 || len(ops) > 400 {
 					blockLines := make([]string, runCount)
 					similar := 0
 					for k := 0; k < runCount; k++ {

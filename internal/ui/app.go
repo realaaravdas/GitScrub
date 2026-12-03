@@ -8,6 +8,7 @@ import (
 	"html"
 	"strings"
 	"syscall/js"
+	"time"
 
 	"github.com/realaaravdas/GitScrub/internal/giturl"
 	"github.com/realaaravdas/GitScrub/internal/provider"
@@ -32,9 +33,11 @@ type App struct {
 	showLandingAdvanced bool
 	showSettingsModal   bool
 	loading             bool
+	loadCancel          context.CancelFunc
 	branchLoading       bool
 	progress            provider.LoadProgress
 	loadError           string
+	repoCache           map[string]*provider.Repository
 
 	engine               *replay.Engine
 	expandedDirs         map[string]bool
@@ -58,6 +61,7 @@ func NewApp() *App {
 		view:                 viewHome,
 		token:                getStorage("gitscrub-token", ""),
 		maxCommits:           15,
+		repoCache:            make(map[string]*provider.Repository),
 		expandedDirs:         make(map[string]bool),
 		zoomStart:            0,
 		zoomEnd:              1,
@@ -227,6 +231,14 @@ func (a *App) handleAction(action string, el js.Value) {
 		u := el.Call("getAttribute", "data-url").String()
 		a.urlInput = u
 		a.startRepoLoad(u)
+	case "cancel-load":
+		if a.loadCancel != nil {
+			a.loadCancel()
+			a.loadCancel = nil
+		}
+		a.loading = false
+		a.loadError = ""
+		a.renderLanding()
 	case "go-landing":
 		a.returnToLanding()
 	case "toggle-play":
@@ -306,17 +318,41 @@ func (a *App) startRepoLoad(rawURL string) {
 		ref.Branch = strings.TrimSpace(a.preferredBranch)
 	}
 
+	cacheKey := fmt.Sprintf("%s/%s@%s#%d", ref.Host, ref.DisplayName(), ref.Branch, a.maxCommits)
+	if cached, ok := a.repoCache[cacheKey]; ok && cached != nil {
+		a.urlInput = rawURL
+		a.loadError = ""
+		a.enterWorkspace(cached)
+		return
+	}
+
 	a.urlInput = rawURL
 	a.loading = true
 	a.loadError = ""
-	a.progress = provider.LoadProgress{Stage: "Connecting", Detail: "Resolving " + ref.DisplayName() + "...", Done: 0, Total: 4}
+	a.progress = provider.LoadProgress{
+		Stage:      "Repo",
+		StageIndex: 1,
+		Detail:     "Resolving " + ref.DisplayName() + "…",
+		Done:       0,
+		Total:      1,
+	}
 	a.renderLanding()
 
 	token := a.token
 	depth := a.maxCommits
+	ctx, cancel := context.WithCancel(context.Background())
+	a.loadCancel = cancel
 
 	go func() {
-		ctx := context.Background()
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				a.loading = false
+				a.loadCancel = nil
+				a.loadError = fmt.Sprintf("Unexpected error compiling repository timeline: %v", r)
+				a.renderLanding()
+			}
+		}()
 		var repo *provider.Repository
 		var fetchErr error
 
@@ -331,12 +367,37 @@ func (a *App) startRepoLoad(rawURL string) {
 			repo, fetchErr = provider.FetchGitHubRepo(ctx, ref, depth, token, onProg)
 		}
 
-		a.loading = false
+		if ctx.Err() == context.Canceled {
+			a.loading = false
+			a.renderLanding()
+			return
+		}
 		if fetchErr != nil {
+			a.loading = false
 			a.loadError = fetchErr.Error()
 			a.renderLanding()
 			return
 		}
+		a.updateLoadingStatus(provider.LoadProgress{
+			Stage:          "Timeline",
+			StageIndex:     5,
+			Detail:         "Compiling flying cursors & DevTools waterfall…",
+			Done:           1,
+			Total:          1,
+			FilesFound:     len(repo.AllFiles),
+			CommitsLoaded:  len(repo.Commits),
+			SnapshotsDone:  a.progress.SnapshotsDone,
+			SnapshotsTotal: a.progress.SnapshotsTotal,
+			BytesLoaded:    a.progress.BytesLoaded,
+		})
+		time.Sleep(16 * time.Millisecond)
+
+		resolvedKey := fmt.Sprintf("%s/%s@%s#%d", ref.Host, ref.DisplayName(), repo.DefaultBranch, depth)
+		a.repoCache[cacheKey] = repo
+		a.repoCache[resolvedKey] = repo
+
+		a.loading = false
+		a.loadCancel = nil
 		a.enterWorkspace(repo)
 	}()
 }
